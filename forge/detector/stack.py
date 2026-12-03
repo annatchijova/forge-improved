@@ -481,10 +481,16 @@ def triage(root: str | os.PathLike[str]) -> TriageManifest:
             continue
         keywords = tuple(sorted(set(re.findall(r"\b(score|verdict|classif(?:y|ication)|decision|gate|validate)\b", text, re.I))))
         age_days = (now - epoch) / 86400 if epoch else None
-        if rel in duplicate_paths:
-            cls = ModuleClass.DUPLICATE
-        elif caller_count > 0 or import_count > 0 or rel in entry_point_paths:
+        connected = caller_count > 0 or import_count > 0 or rel in entry_point_paths
+        # Connectivity wins over duplication. Checking duplication first made
+        # every member of an identical pair DUPLICATE, so committing a copy of
+        # an imported module (`evil_backup.py`) took the module the entry
+        # point executes out of the audit: 0 findings and a COMPLETE
+        # disposition (reproduced). Unconnected copies stay DUPLICATE.
+        if connected:
             cls = ModuleClass.CONNECTED_ALIVE
+        elif rel in duplicate_paths:
+            cls = ModuleClass.DUPLICATE
         elif keywords:
             cls = ModuleClass.FOSSIL_HIGH_RISK
         elif age_days is not None and age_days >= 90:
