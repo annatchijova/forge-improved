@@ -141,11 +141,21 @@ visible:
   induction disabled leaves no `__pycache__` or other file behind.
 - **CRONOS `steps_hash` downgrade**: nulling it changes the entry hash and
   breaks the cascade; deleting a trace's steps is detected.
+- **Regular-expression denial of service in the language packs**: the 103
+  compiled patterns of the language packs and lexical agents were run
+  against 48 adversarial inputs of 3,000 repetitions (spaces, identifiers,
+  parentheses, quotes, separators, call prefixes) with no case above 0.2 s;
+  full audits of twelve adversarial 20,000-repetition files per language
+  (nested parentheses, unterminated strings and comments, long
+  concatenations, generics, templates, heredocs) finished within 2 s, and
+  quadrupling the input to 80,000 roughly tripled the time (linear).
 
 ## Surfaces not yet reviewed
 
 - Language packs (Java, C#, Ruby, PHP, C/C++, JavaScript/TypeScript) beyond
-  the benign-code audits recorded in `DECISIONS.md`.
+  the benign-code audits recorded in `DECISIONS.md` and the denial-of-service
+  check above: their detection rules have not been audited for false
+  negatives or evasion.
 - The MCP servers as a whole (`forge/mcp_server.py`, `forge/loop_mcp.py`,
   `forge/cronos_mcp_server.py`) beyond the tools touched by BUG-013, BUG-015
   and BUG-022.
