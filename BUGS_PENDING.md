@@ -97,7 +97,7 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-004 | With both `FORGE_SEAL_HMAC_KEY` and `FORGE_ATTESTATION_KEY` set, every honest seal failed verification | `54cef0c` | `tests/test_sealing.py` |
 | BUG-005 | A verifier holding the seal key accepted an altered artifact whose authentication tag was stripped; now `MISSING` and `ok: False` unless `--allow-unauthenticated` | `ca62707` | `tests/test_sealing.py` |
 | BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | `ca62707` | `tests/test_sealing.py` |
-| BUG-008 | `verify_sealed` crashed on 7 malformed shapes (non-object top level, manifest or chain entry; non-list chain; a float anywhere, which a JSON `0.5` produces) and returned an incomplete result for an unsupported canonicalize version; now every case is a complete `ok: False` verdict | pending | `tests/test_sealing.py` |
+| BUG-008 | `verify_sealed` crashed on 7 malformed shapes (non-object top level, manifest or chain entry; non-list chain; a float anywhere, which a JSON `0.5` produces) and returned an incomplete result for an unsupported canonicalize version; now every case is a complete `ok: False` verdict | `eee2797` | `tests/test_sealing.py` |
 
 ## Surfaces checked without a finding
 
