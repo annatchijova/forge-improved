@@ -120,6 +120,21 @@ entry below.
 | BUG-024 | Triage decided duplication before connectivity, so committing an identical copy of an imported module (`evil_backup.py`) made both copies DUPLICATE and the module the entry point executes was never analyzed (reproduced: 0 findings, COMPLETE disposition). Connectivity now wins; unconnected copies stay DUPLICATE. On the `SKILLS` repository this had kept six executable scripts with copies under `red-team/` (12 files) out of every audit: findings 7 -> 27 | `35119c4` | `tests/test_triage_classes.py` |
 | BUG-025 | The JavaScript `child_process` rule skipped every line that merely contained the text `require` or `import`, so `exec("cat " + importantFile)` and `exec(required)` were invisible (reproduced); and despite its comment it bound only destructured imports, so `const cp = require(...); cp.exec(...)`, `import * as p from ...`, chained `require("child_process").exec(...)` and the `node:` specifier were never seen. Only real import declarations are skipped now, and module aliases, chained calls and `node:` are bound | `54ea3e7` | `tests/test_languages.py` |
 
+## Detection gaps closed
+
+Not logic defects: idiomatic vulnerable forms the language packs did not
+recognize, found by probing each pack with common forms (35 of 39 were
+already detected).
+
+| Gap | Commit | Regression test |
+|---|---|---|
+| C#: SQL built by assignment to `CommandText` (`cmd.CommandText = $"... {id}"`, or inside a `new SqlCommand { ... }` initializer) was never seen, since the rule only inspected call arguments; same construction and SQL-keyword conditions now apply to the assignment | pending | `tests/test_languages.py` |
+| Ruby: `open(x)` / `Kernel.open(x)` with a non-literal argument runs a command when it starts with a pipe; now reported as `subprocess` (`File.open`, `obj.open`, `URI.open` and literal arguments are not) | pending | `tests/test_languages.py` |
+
+Still open, by choice: Ruby `obj.send(params[:m])` (dynamic dispatch), Java
+`ScriptEngine.eval(...)` (`eval` is too generic a method name without type
+information), and Ruby `open x` without parentheses.
+
 ## Surfaces checked without a finding
 
 Recorded so a later pass does not repeat them blindly, and so their scope is

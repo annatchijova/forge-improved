@@ -895,3 +895,28 @@ def test_js_child_process_is_seen_through_every_import_form():
     )
     lines = sorted(line for family, line in families(JS, source) if family == "subprocess")
     assert lines == [5, 6, 7, 8, 9, 10, 11]
+
+
+def test_csharp_command_text_assignment_is_a_sql_boundary():
+    # The SQL rule only saw call arguments; the most common ADO.NET form
+    # assigns the query to CommandText.
+    source = (
+        'cmd.CommandText = $"SELECT * FROM t WHERE id = {id}";\n'
+        'var c = new SqlCommand { CommandText = "DELETE FROM t WHERE id = " + id };\n'
+        'cmd.CommandText = "SELECT * FROM t WHERE id = @id";\n'
+        "if (cmd.CommandText == query) { }\n"
+        'label.CommandText = $"Hello {name}";\n'
+    )
+    assert sorted(line for family, line in families(CSHARP, source) if family == "sql-injection") == [1, 2]
+
+
+def test_ruby_kernel_open_with_a_non_literal_argument_is_command_execution():
+    # Kernel#open runs a command when its argument starts with "|".
+    source = (
+        "open(params[:f])\n"
+        "Kernel.open(params[:f])\n"
+        "open('config.yml')\n"
+        "conn.open(x)\n"
+        "URI.open(url)\n"
+    )
+    assert sorted(line for family, line in families(RUBY, source) if family == "subprocess") == [1, 2]

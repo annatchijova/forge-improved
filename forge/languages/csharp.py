@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from forge.languages.engine import call_span, credential_findings, sql_findings, untainted_names
+from forge.languages.engine import SQL_KEYWORD, call_span, credential_findings, sql_findings, untainted_names
 from forge.languages.spec import LanguagePack, LexicalFinding, ScanContext, SinkRule, StringRule
 
 
@@ -44,11 +44,27 @@ def _credentials(context: ScanContext) -> list[LexicalFinding]:
     return credential_findings(context, "C#")
 
 
+# `cmd.CommandText = $"SELECT ... {id}"` (or `CommandText = ...` inside an
+# object initializer) builds the query by assignment, not as a call argument,
+# so the call-based rule never saw the most common ADO.NET form.
+_COMMAND_TEXT = re.compile(r"(?<![\w])CommandText\s*=(?!=)")
+
+
 def _sql_boundaries(context: ScanContext) -> list[LexicalFinding]:
-    return sql_findings(
-        context, _SQL_EXEC, _SQL_CONSTRUCTED, "C#",
-        "query text is interpolated or concatenated instead of bound to a command parameter",
-    )
+    description = "query text is interpolated or concatenated instead of bound to a command parameter"
+    findings = sql_findings(context, _SQL_EXEC, _SQL_CONSTRUCTED, "C#", description)
+    reported = {item.line for item in findings}
+    for number, masked in enumerate(context.masked, 1):
+        match = _COMMAND_TEXT.search(masked)
+        if not match or number in reported:
+            continue
+        # Masked and raw lines share geometry: the same offset splits both.
+        if _SQL_CONSTRUCTED.search(masked[match.end():]) and SQL_KEYWORD.search(context.raw_line(number)[match.end():]):
+            findings.append(LexicalFinding(
+                "sql-injection", context.path, number, description,
+                column=match.start() + 1, language="C#",
+            ))
+    return findings
 
 
 def _path_boundaries(context: ScanContext) -> list[LexicalFinding]:
