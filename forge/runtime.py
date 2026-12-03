@@ -135,7 +135,7 @@ def _coverage(root: Path, families=(), discovered=None, analyzed_paths=(),
     """
     discovered = discovered if discovered is not None else discover_files(root, include_excluded=True)
     skipped: dict[str, list[str]] = {
-        "excluded_by_policy": [], "oversized_file": [], "binary_file": [],
+        "excluded_by_policy": [], "symlink_outside_repository": [], "oversized_file": [], "binary_file": [],
         "unreadable_file": [], "non_utf8_text": [], "syntax_error": [],
         "out_of_detector_scope": [], "unsupported_language_not_analyzed": [],
         "non_source_not_analyzed": [],
@@ -226,7 +226,7 @@ _REPOSITORY_WIDE_COVERAGE_KEYS = ("files_discovered", "eligible_source_files")
 # but a lexical file is only syntax-checked by the shard that scanned it, so
 # the bucket mixes the two and cannot be compared for equality.
 _REPOSITORY_WIDE_SKIPPED_BUCKETS = (
-    "excluded_by_policy", "oversized_file", "binary_file", "unreadable_file",
+    "excluded_by_policy", "symlink_outside_repository", "oversized_file", "binary_file", "unreadable_file",
     "non_utf8_text", "unsupported_language_not_analyzed", "non_source_not_analyzed",
 )
 
