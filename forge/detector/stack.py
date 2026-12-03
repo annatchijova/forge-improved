@@ -28,6 +28,14 @@ SKIP_DIRS = {
     ".yarn", ".pnpm-store", "dist", "build", "target", "reportes",
     "resultados", "results", "artifacts", ".forge-results", "forge-run",
 }
+# Generic output-directory names that are also ordinary package names. They
+# used to exclude any path containing them, at any depth, so an application
+# package `target/` or `app/results/` imported by the entry point was never
+# analyzed and was reported as build output (reproduced: 0 findings over an
+# eval and a credential). Such a directory now excludes only when it is not
+# a Python package; a Rust `target/` or a setuptools `build/` has no
+# `__init__.py` at its root. Dependency trees and caches stay unconditional.
+OUTPUT_DIR_NAMES = {"dist", "build", "target", "results", "resultados", "reportes", "artifacts", "dependencies", "dependency"}
 SKIP_FILE_NAMES = {".gitignore"}
 # The JSX/ESM/CJS spellings were previously absent, so a `.tsx` component was
 # never triaged, never became CONNECTED_ALIVE, and was therefore never inside
@@ -80,6 +88,10 @@ def discover_files(root: str | os.PathLike[str], include_excluded: bool = False)
     return sorted(p for p in base.rglob("*") if p.is_file() and (include_excluded or not is_excluded_by_policy(p, base)))
 
 
+def _is_package_directory(root: Path, parts: tuple[str, ...], name: str) -> bool:
+    return name in OUTPUT_DIR_NAMES and (Path(root).joinpath(*parts) / "__init__.py").is_file()
+
+
 def resolves_outside(path: Path, root: str | os.PathLike[str]) -> bool:
     """Whether `path`, symlinks followed, lies outside the repository root.
 
@@ -112,7 +124,10 @@ def exclusion_reason(path: Path, root: Path) -> str | None:
     if resolves_outside(path, root):
         return "symlink_outside_repository"
     relative = path.relative_to(root)
-    if path.name in SKIP_FILE_NAMES or any(part in SKIP_DIRS for part in relative.parts):
+    if path.name in SKIP_FILE_NAMES or any(
+        part in SKIP_DIRS and not _is_package_directory(root, relative.parts[:index + 1], part)
+        for index, part in enumerate(relative.parts)
+    ):
         return "excluded_by_policy"
     if is_oversized_file(path):
         return "oversized_file"
