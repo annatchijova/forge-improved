@@ -151,6 +151,26 @@ def _apply_worker_sandbox(sandbox: Path) -> None:
             return False
         return candidate == root or root in candidate.parents
 
+    def writable_entry(value: Any) -> bool:
+        # Removing, renaming or creating a directory entry acts on the entry
+        # itself, not on what a symlink there points to. Resolve the parent
+        # (so a symlinked directory cannot escape) but not the final name.
+        if isinstance(value, int):
+            return True
+        try:
+            entry = Path(value)
+        except (TypeError, ValueError):
+            return False
+        if entry.name in ("", ".", ".."):
+            return writable_path(value)
+        try:
+            parent = entry.parent.resolve()
+            if (parent / entry.name) == root:
+                return True  # the sandbox directory itself, removed at cleanup
+        except (OSError, TypeError, ValueError):
+            return False
+        return parent == root or root in parent.parents
+
     def denied(*_args: Any, **_kwargs: Any) -> None:
         raise PermissionError("FORGE induction sandbox blocks process, network, and destructive operations")
 
@@ -183,7 +203,7 @@ def _apply_worker_sandbox(sandbox: Path) -> None:
             continue
         original = getattr(os, name)
         def guarded_remove(path: Any, *args: Any, _original=original, **kwargs: Any):
-            if not writable_path(path):
+            if not writable_entry(path):
                 return denied()
             return _original(path, *args, **kwargs)
         setattr(os, name, guarded_remove)
@@ -192,7 +212,7 @@ def _apply_worker_sandbox(sandbox: Path) -> None:
             continue
         original = getattr(os, name)
         def guarded_rename(source: Any, destination: Any, *args: Any, _original=original, **kwargs: Any):
-            if not writable_path(source) or not writable_path(destination):
+            if not writable_entry(source) or not writable_entry(destination):
                 return denied()
             return _original(source, destination, *args, **kwargs)
         setattr(os, name, guarded_rename)
@@ -210,7 +230,7 @@ def _apply_worker_sandbox(sandbox: Path) -> None:
             continue
         original = getattr(os, name)
         def guarded_link(source: Any, destination: Any, *args: Any, _original=original, **kwargs: Any):
-            if not writable_path(destination):
+            if not writable_entry(destination):
                 return denied()
             return _original(source, destination, *args, **kwargs)
         setattr(os, name, guarded_link)
