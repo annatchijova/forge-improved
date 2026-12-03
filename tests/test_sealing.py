@@ -157,3 +157,23 @@ def test_findings_jsonl_is_empty_but_valid_for_a_clean_manifest(tmp_path):
     destination = tmp_path / "findings.jsonl"
     write_findings_jsonl(sealed, destination)
     assert destination.read_text(encoding="utf-8") == ""
+
+
+def test_seal_verifies_with_both_authentication_and_persistent_attestation_keys(monkeypatch):
+    # The strongest configuration used to fail every honest seal: the
+    # attestation is computed before the authentication tag is added, but
+    # verification recomputed it over the artifact including that tag.
+    monkeypatch.setenv("FORGE_SEAL_HMAC_KEY", "test-only-external-key")
+    monkeypatch.setenv("FORGE_ATTESTATION_KEY", "test-only-persistent-attestation-key")
+    sealed = seal_manifest(_manifest())
+    verified = verify_sealed(sealed)
+    assert verified["ok"] is True, verified
+    assert verified["authentication_status"] == "VERIFIED"
+    assert verified["attestation_status"] == "VERIFIED"
+
+    tampered = copy.deepcopy(sealed)
+    tampered["source_attestation"] = "forged"
+    failed = verify_sealed(tampered)
+    assert failed["ok"] is False
+    assert failed["authentication_status"] == "FAILED"
+    assert failed["attestation_status"] == "FAILED"
