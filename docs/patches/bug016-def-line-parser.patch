@@ -1,0 +1,40 @@
+diff --git a/forge/hypotheses.py b/forge/hypotheses.py
+index 1cd9091..0a3756e 100644
+--- a/forge/hypotheses.py
++++ b/forge/hypotheses.py
+@@ -121,7 +121,12 @@ def _candidates(module_path: str, source: tuple[str, ...], language: str) -> lis
+                 candidates.append((f"The dynamic command invocation `{stripped}` at {module_path}:{number} may pass attacker-controlled arguments without an enclosing failure boundary.", number, f"Invoke this call with a harmless invalid executable and a shell metacharacter fixture; an explicit exception path with no command execution falsifies the hypothesis."))
+         if re.search(r"\.execute(?:many|script)?\s*\(", matching_stripped) and ("f\"" in stripped or "f'" in stripped or "+" in matching_stripped):
+             candidates.append((f"The SQL execution call `{stripped}` at {module_path}:{number} may concatenate input into a query without parameter binding.", number, f"Invoke this call with a harmless metacharacter fixture against an in-memory SQL probe; a parameterized boundary with no dynamic query reaching the probe falsifies the hypothesis."))
+-        if re.search(r"\b(?:json|yaml|toml)\.loads?\s*\(|\bparse\s*\(", matching_stripped):
++        # A definition named parse is not a parser call: `def parse(cls,
++        # value):` matched `parse(` (12 of 19 parser findings on benign stdlib
++        # code). Only the definition header is dropped, so a call in a
++        # default argument is still seen.
++        call_text = re.sub(r"^(?:async\s+)?def\s+\w+\s*\(", "", matching_stripped)
++        if re.search(r"\b(?:json|yaml|toml)\.loads?\s*\(|\bparse\s*\(", call_text):
+             if _is_trusted_local_json_load(source, number, matching_stripped):
+                 continue
+             if not _has_explicit_parser_handler(source, number):
+diff --git a/tests/corpus/manifest.json b/tests/corpus/manifest.json
+index 1c8b07e..2cf5a04 100644
+--- a/tests/corpus/manifest.json
++++ b/tests/corpus/manifest.json
+@@ -38,7 +38,7 @@
+     {"name": "recall-versioned-payload", "agent": "integrity_inspector", "path": "ledger/fp-002", "kind": "benign_twin", "family": "unversioned-serialization", "detection_mode": "static", "regression_of": "FP-002", "notes": "schema_version preserves a serialization contract"},
+     {"name": "recall-presentation-json", "agent": "integrity_inspector", "path": "ledger/fp-003", "kind": "benign_twin", "family": "unversioned-serialization", "detection_mode": "static", "regression_of": "FP-003", "notes": "presentation JSON is not persistence"},
+ 
+-    {"name": "recall-parser-boundary", "agent": "bug_investigator", "path": "bug/parser-unhandled", "kind": "positive", "family": "parser-boundary", "expected_line": 3, "detection_mode": "both", "regression_of": null, "notes": "unhandled json.loads is statically detected and inducted"},
++    {"name": "recall-parser-boundary", "agent": "bug_investigator", "path": "bug/parser-unhandled", "kind": "positive", "family": "parser-boundary", "expected_line": 4, "detection_mode": "both", "regression_of": null, "notes": "unhandled json.loads is statically detected and inducted"},
+     {"name": "recall-parser-named-error", "agent": "bug_investigator", "path": "bug/parser-named-handler", "kind": "benign_twin", "family": "parser-boundary", "detection_mode": "both", "regression_of": "FP-004", "notes": "named parser boundary error is explicit"},
+     {"name": "recall-subprocess-shell", "agent": "bug_investigator", "path": "recall/bug/subprocess_positive", "kind": "positive", "family": "subprocess", "expected_line": 5, "detection_mode": "both", "regression_of": null, "notes": "shell=True command boundary is induced in the sandbox"},
+     {"name": "recall-subprocess-enclosed", "agent": "bug_investigator", "path": "recall/bug/subprocess_benign", "kind": "benign_twin", "family": "subprocess", "detection_mode": "static", "regression_of": null, "notes": "constant argv with named error boundary is clean"},
+@@ -185,7 +185,7 @@
+     {"name": "web-negative-3", "agent": "web_auditor", "path": "web/negative-3", "expected_findings": []},
+     {"name": "web-fp-save-run-sanitized-slug", "agent": "web_auditor", "path": "web/fp-save-run", "expected_findings": []},
+ 
+-    {"name": "bug-parser-unhandled", "agent": "bug_investigator", "path": "bug/parser-unhandled", "expected_findings": [{"family": "parser-boundary", "path": "main.py", "line": 3}]},
++    {"name": "bug-parser-unhandled", "agent": "bug_investigator", "path": "bug/parser-unhandled", "expected_findings": [{"family": "parser-boundary", "path": "main.py", "line": 4}]},
+     {"name": "bug-parser-named-handler", "agent": "bug_investigator", "path": "bug/parser-named-handler", "expected_findings": []},
+     {"name": "bug-eval-literal-benign", "agent": "bug_investigator", "path": "bug/eval-literal-benign", "expected_findings": []},
+     {"name": "bug-eval-dangerous-literal", "agent": "bug_investigator", "path": "bug/eval-dangerous-literal", "expected_findings": [{"family": "dynamic-evaluation", "path": "main.py", "line": 2}]},

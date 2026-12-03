@@ -15,9 +15,32 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | `LATENT` | The defect is real in the code; no reachable trigger found yet |
 | `FIXED` | Fixed, with a regression test that fails without the fix |
 
+## Decisions awaiting the maintainer
+
+Each needs a contract choice before code changes; the evidence is in the
+entry below.
+
+1. **BUG-016 — is an unhandled `json.loads` that lets `JSONDecodeError`
+   escape a finding?** If yes, induction must treat a named error escaping
+   its function as a boundary gap. If no, the canonical case
+   `recall-parser-boundary` is wrong and becomes falsified by induction
+   (static detection stays). The detector fix for `def parse(` lines applies
+   either way; it is prepared in `docs/patches/bug016-def-line-parser.patch`
+   (detector change plus corpus line 3 -> 4) and kept out of the code until
+   this is decided.
+2. **BUG-011 — does the induction confinement level enter the seal?** Inside
+   the sealed payload it is honest but makes the seal host-dependent (the
+   same code sealed on a host with and without Landlock differs); beside it,
+   the seal stays reproducible but the guarantee is not sealed.
+3. **Open question — should `forge/report.py` render findings of an artifact
+   that failed verification?** It does, under a FAILED banner;
+   `forge/tiered_report.py` withholds them.
+4. **Open question — should stale baseline gaps fail the recall gate?** They
+   are reported but do not fail it.
+
 ## Open
 
-### BUG-011 — Induction results do not record whether the worker was kernel-confined (`OPEN`)
+### BUG-011 — Induction results do not record whether the worker was kernel-confined (`DECISION`)
 
 - **Where:** `forge/induction.py`, `forge/confinement.py`.
 - **Root cause:** `apply_landlock` reports its result, but only a boolean
@@ -29,6 +52,11 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 - **Proposed fix:** add the confinement level to the induction record.
   Because it varies by host, decide whether it enters the sealed payload
   (honest, but host-dependent) or sits beside it.
+- **Why it weighs more now:** since BUG-019, a confined worker cannot read
+  host files, `/proc` or the auditor's keys, while an unconfined one (no
+  Landlock) still can read files and `/proc`. Whether a given verdict was
+  produced under that protection is now a material fact about the evidence,
+  and the record still does not carry it.
 
 ### BUG-016 — Parser hypotheses anchored on `def parse(` lines, and induction verdicts depended on it (`DECISION`)
 
@@ -102,6 +130,27 @@ visible:
   class attribute.
 - **`forge/multi_agent.py` external attestation**: verifies payloads that
   carry no authentication tag, so BUG-004 does not affect it.
+- **Option injection through `audit_ref`/`compare_refs`**: `resolve_ref`,
+  `merge_base` and `changed_files` reject `--output=...`, `-h`, `--all`,
+  `--git-dir=...`, `@{-1}` and similar refs against real git (only the
+  directly called `archive_ref` was exposed: BUG-017).
+- **`--verify-syntax`**: `ruby -c`, `php -l` and `node --check` parse without
+  executing the audited code.
+- **Writes into the audited tree without induction**: a full audit with
+  induction disabled leaves no `__pycache__` or other file behind.
+- **CRONOS `steps_hash` downgrade**: nulling it changes the entry hash and
+  breaks the cascade; deleting a trace's steps is detected.
+
+## Surfaces not yet reviewed
+
+- Language packs (Java, C#, Ruby, PHP, C/C++, JavaScript/TypeScript) beyond
+  the benign-code audits recorded in `DECISIONS.md`.
+- The MCP servers as a whole (`forge/mcp_server.py`, `forge/loop_mcp.py`,
+  `forge/cronos_mcp_server.py`) beyond the tools touched by BUG-013, BUG-015
+  and BUG-022.
+- Sharding beyond the readers fixed in BUG-015.
+- The specialized agents (`forge/agents/`) beyond the false positives in
+  `docs/false-positive-ledger.md` (FP-009 to FP-020).
 
 ## Open questions (not yet bugs)
 
