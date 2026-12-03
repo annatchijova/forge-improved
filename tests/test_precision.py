@@ -57,9 +57,22 @@ def test_family_view_is_retained_as_an_aggregate_over_exact_findings():
 def test_precision_cli_enforces_global_precision_and_recall_gates(monkeypatch):
     monkeypatch.setattr(precision, "run_precision", lambda _: {
         "by_finding_family": {},
-        "global": {"precision": 0.94, "recall": 0.89},
+        # Real scores carry counts; gates decide on them, not on the floats.
+        # 47/50 = 0.94 precision, 47/53 ~ 0.887 recall.
+        "global": {"precision": 0.94, "recall": 0.886792, "true_positive": 47, "false_positive": 3, "false_negative": 6},
     })
     with pytest.raises(SystemExit, match="precision below threshold"):
         precision.main(["--min-precision", "0.95"])
     with pytest.raises(SystemExit, match="recall below threshold"):
         precision.main(["--min-recall", "0.90"])
+
+
+def test_precision_gate_decides_on_exact_ratio_not_the_rounded_float(monkeypatch):
+    # 8999996/10000000 rounds to 0.9 at six places; it is still below 0.90.
+    monkeypatch.setattr(precision, "run_precision", lambda _: {
+        "by_finding_family": {},
+        "global": {"precision": 0.9, "recall": 1.0, "true_positive": 8999996, "false_positive": 1000004, "false_negative": 0},
+    })
+    with pytest.raises(SystemExit, match="precision below threshold"):
+        precision.main(["--min-precision", "0.90"])
+

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 from collections import defaultdict
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +111,14 @@ def _score(detections: list[bool]) -> dict[str, Any]:
     detected = sum(detections)
     total = len(detections)
     return {"detected": detected, "total": total, "recall": round(detected / total, 6) if total else 1.0}
+
+
+def _exact_recall(score: dict[str, Any]) -> Fraction:
+    """Exact recall from counts; the rounded ``recall`` float is display only."""
+    if "detected" in score and "total" in score:
+        return Fraction(score["detected"], score["total"]) if score["total"] else Fraction(1)
+    # Older baselines may carry only the rounded value.
+    return Fraction(str(score["recall"]))
 
 
 def _scores_by_family(detections: dict[str, list[bool]]) -> dict[str, dict[str, Any]]:
@@ -224,8 +233,9 @@ def run_recall(corpus: str | Path) -> dict[str, Any]:
     variant_global = _score([detected for values in variants.values() for detected in values])
     floor = manifest.get("recall_floor", {})
     minimum = float(floor.get("per_family", 0.0))
+    exact_minimum = Fraction(str(floor.get("per_family", 0)))
     twin_limit = int(floor.get("fp_on_twins", 0))
-    below_floor = {family: score["recall"] for family, score in canonical_by_family.items() if score["recall"] < minimum}
+    below_floor = {family: score["recall"] for family, score in canonical_by_family.items() if _exact_recall(score) < exact_minimum}
     known_gaps = [
         {"case": row["case"], "family": row["family"], "disposition": row["disposition"]}
         for row in case_rows
@@ -241,7 +251,7 @@ def run_recall(corpus: str | Path) -> dict[str, Any]:
     variant_regressions = {
         family: {"baseline": score["recall"], "observed": variant_by_family.get(family, {"recall": 0.0})["recall"]}
         for family, score in baseline_by_family.items()
-        if variant_by_family.get(family, {"recall": 0.0})["recall"] < score["recall"]
+        if _exact_recall(variant_by_family.get(family, {"detected": 0, "total": 1})) < _exact_recall(score)
     }
     baseline_gaps = (baseline or {}).get("known_gaps")
     unrecorded_gaps = known_gaps if baseline_gaps is None else [gap for gap in known_gaps if gap not in baseline_gaps]

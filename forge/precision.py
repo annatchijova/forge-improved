@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +86,20 @@ def _findings(agent: str, root: Path, *, induce: bool = True) -> set[FindingIden
 def _families(agent: str, root: Path) -> set[str]:
     """Compatibility projection for callers that only need families."""
     return {family for family, _, _ in _findings(agent, root)}
+
+
+def exact_ratios(score: dict[str, Any]) -> tuple[Fraction, Fraction, Fraction]:
+    """Exact precision, recall and F1 from a score's counts.
+
+    Gates decide on these. The rounded floats in a score are for display:
+    comparing them let a value just under a threshold round up and pass.
+    The empty-set conventions match ``_score``.
+    """
+    true_positive, false_positive, false_negative = score["true_positive"], score["false_positive"], score["false_negative"]
+    precision = Fraction(true_positive, true_positive + false_positive) if true_positive + false_positive else Fraction(1)
+    recall = Fraction(true_positive, true_positive + false_negative) if true_positive + false_negative else Fraction(1)
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else Fraction(0)
+    return precision, recall, f1
 
 
 def _score(expected: set[Any], actual: set[Any]) -> dict[str, Any]:
@@ -182,9 +197,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corpus", default="tests/corpus")
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--min-f1", type=float, default=0.0)
-    parser.add_argument("--min-precision", type=float, default=0.0)
-    parser.add_argument("--min-recall", type=float, default=0.0)
+    parser.add_argument("--min-f1", type=Fraction, default=Fraction(0))
+    parser.add_argument("--min-precision", type=Fraction, default=Fraction(0))
+    parser.add_argument("--min-recall", type=Fraction, default=Fraction(0))
     args = parser.parse_args(argv)
     result = run_precision(args.corpus)
     rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"
@@ -193,12 +208,13 @@ def main(argv: list[str] | None = None) -> int:
         args.output.write_text(rendered, encoding="utf-8")
     else:
         print(rendered, end="")
-    below_f1 = {family: score["f1"] for family, score in result["by_finding_family"].items() if score["f1"] < args.min_f1}
+    below_f1 = {family: score["f1"] for family, score in result["by_finding_family"].items() if exact_ratios(score)[2] < args.min_f1}
     if below_f1:
         raise SystemExit(f"golden corpus F1 below threshold {args.min_f1}: {below_f1}")
-    if result["global"]["precision"] < args.min_precision:
+    global_precision, global_recall, _ = exact_ratios(result["global"])
+    if global_precision < args.min_precision:
         raise SystemExit(f"golden corpus precision below threshold {args.min_precision}: {result['global']['precision']}")
-    if result["global"]["recall"] < args.min_recall:
+    if global_recall < args.min_recall:
         raise SystemExit(f"golden corpus recall below threshold {args.min_recall}: {result['global']['recall']}")
     return 0
 

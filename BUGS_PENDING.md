@@ -17,20 +17,6 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 
 ## Open
 
-### BUG-010 — Recall and precision gates compare rounded floats (`OPEN`)
-
-- **Where:** `forge/recall.py` (`_score`, `below_floor`,
-  `variant_regressions`), `forge/precision.py` (`_score`).
-- **Reproduction:** a family recall of `0.8999996` rounds to `0.9` and passes
-  a `0.90` floor.
-- **Root cause:** a gate decides on `round(float, 6)` instead of an exact
-  ratio; it breaks the project rule that decision paths use `Fraction`.
-- **Severity:** low. Flipping a verdict needs about two million cases per
-  family; the current corpus cannot reach it. It is a contract violation, not
-  an observed wrong gate.
-- **Proposed fix:** decide on `Fraction(detected, total)` compared with
-  `Fraction(str(floor))`, and render the rounded value only for display.
-
 ### BUG-011 — Induction results do not record whether the worker was kernel-confined (`OPEN`)
 
 - **Where:** `forge/induction.py`, `forge/confinement.py`.
@@ -72,6 +58,7 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-008 | `verify_sealed` crashed on 7 malformed shapes (non-object top level, manifest or chain entry; non-list chain; a float anywhere, which a JSON `0.5` produces) and returned an incomplete result for an unsupported canonicalize version; now every case is a complete `ok: False` verdict | `eee2797` | `tests/test_sealing.py` |
 | BUG-007 | `finding_set_digest` was written into the manifest but never verified, so tail truncation with an edited `reported_chain_length` passed; now checked against the chain's findings (a full-access attacker without keys can still recompute it, as documented) | `eb1b689` | `tests/test_sealing.py` |
 | BUG-009 | `canonical_json` coerced dict keys with `str()`, so `{1: a, "1": b}` encoded like `{"1": b}` and silently dropped `a`; non-string keys are now refused like floats. Instrumenting the full suite found no sealed payload with non-string keys, and encodings of string-keyed payloads are byte-identical | `aadddff` | `tests/test_sealing.py` |
+| BUG-010 | Recall floor, variant-regression and precision/recall/F1 gates compared floats rounded to six places, so `8999996/10000000` passed a `0.90` floor; gates now decide on exact `Fraction`s from the counts, CLI thresholds parse as `Fraction`, and the rounded values remain display only | pending | `tests/test_precision.py`, `tests/test_recall.py` |
 
 ## Surfaces checked without a finding
 
