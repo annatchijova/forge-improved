@@ -193,6 +193,15 @@ def _verify_well_formed(data: dict[str, Any], allow_unauthenticated: bool, allow
             integrity_ok = False
             issues.append(f"entry {expected_index}: hash mismatch")
         previous = entry.get("hash", "")
+    # The manifest commits to the whole finding set. Without this check a
+    # chain cut at the tail, with reported_chain_length edited to match,
+    # still linked and hashed correctly entry by entry.
+    recorded_set_digest = data.get("manifest", {}).get("finding_set_digest")
+    if recorded_set_digest is not None:
+        chain_findings = [entry.get("finding") for entry in chain]
+        if hashlib.sha256(_verifiable_canonical(chain_findings).encode("utf-8")).hexdigest() != recorded_set_digest:
+            integrity_ok = False
+            issues.append("finding_set_digest does not match the chain's findings")
     authentication = data.get("authentication")
     if authentication is None and _configured_authentication_key() is not None:
         authentication_status = "MISSING"

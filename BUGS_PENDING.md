@@ -17,20 +17,6 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 
 ## Open
 
-### BUG-007 — `finding_set_digest` is written but never verified (`OPEN`)
-
-- **Where:** `forge/sealing.py`, `seal_manifest` writes it; `verify_sealed`
-  ignores it.
-- **Reproduction:** drop the last chain entries and fix
-  `reported_chain_length`. Without a key, `ok: True` although the stored
-  `finding_set_digest` no longer matches the chain's findings.
-- **Root cause:** a recorded commitment with no check behind it.
-- **Severity:** low. Without a key an attacker can recompute the digest too;
-  the check catches honest corruption and naive truncation, and makes the
-  field mean what it claims.
-- **Proposed fix:** when `manifest.finding_set_digest` is present, recompute
-  it from the chain's findings and fail integrity on mismatch.
-
 ### BUG-009 — `canonical_json` is not injective over dict keys (`LATENT`)
 
 - **Where:** `forge/canonical.py`, `_typed`.
@@ -98,6 +84,7 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-005 | A verifier holding the seal key accepted an altered artifact whose authentication tag was stripped; now `MISSING` and `ok: False` unless `--allow-unauthenticated` | `ca62707` | `tests/test_sealing.py` |
 | BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | `ca62707` | `tests/test_sealing.py` |
 | BUG-008 | `verify_sealed` crashed on 7 malformed shapes (non-object top level, manifest or chain entry; non-list chain; a float anywhere, which a JSON `0.5` produces) and returned an incomplete result for an unsupported canonicalize version; now every case is a complete `ok: False` verdict | `eee2797` | `tests/test_sealing.py` |
+| BUG-007 | `finding_set_digest` was written into the manifest but never verified, so tail truncation with an edited `reported_chain_length` passed; now checked against the chain's findings (a full-access attacker without keys can still recompute it, as documented) | pending | `tests/test_sealing.py` |
 
 ## Surfaces checked without a finding
 

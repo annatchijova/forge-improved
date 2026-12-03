@@ -5,10 +5,20 @@ import subprocess
 import sys
 from pathlib import Path
 
+import hashlib
+
 import pytest
 
 from forge.models import Evidence, Finding, VerificationManifest
+from forge.canonical import canonical_json
 from forge.sealing import seal_manifest, verify_sealed, write_findings_jsonl
+
+
+def _recommit_finding_set(sealed):
+    """What a full-access attacker does after editing findings: recompute the commitment."""
+    findings = [entry["finding"] for entry in sealed["chain"]]
+    sealed["manifest"]["finding_set_digest"] = hashlib.sha256(canonical_json(findings).encode("utf-8")).hexdigest()
+    return sealed
 
 
 def _manifest():
@@ -33,16 +43,24 @@ def test_chain_passes_and_catches_local_tamper_but_not_full_cascade_forgery():
         entry["prev_hash"] = previous
         entry["hash"] = _digest({"index": entry["index"], "finding": entry["finding"]}, previous)
         previous = entry["hash"]
-    assert verify_sealed(forged)["ok"]
+    # Without a key, a full-access attacker who also recomputes the
+    # finding-set commitment produces a consistent forgery (documented).
+    assert not verify_sealed(forged)["ok"]
+    assert verify_sealed(_recommit_finding_set(forged))["ok"]
 
 
-def test_truncation_with_edited_reported_length_is_expected_limitation():
+def test_tail_truncation_is_caught_by_the_finding_set_digest():
     sealed = seal_manifest(_manifest())
     truncated = copy.deepcopy(sealed)
     truncated["chain"] = truncated["chain"][:2]
     truncated["reported_chain_length"] = 2
-    # This deliberately passes: the length is a freely editable convenience field.
-    assert verify_sealed(truncated)["ok"]
+    # The length is a freely editable convenience field; the manifest's
+    # finding_set_digest is what commits to the whole set.
+    result = verify_sealed(truncated)
+    assert result["ok"] is False
+    assert "finding_set_digest does not match the chain's findings" in result["issues"]
+    # A full-access attacker without keys can still recompute it.
+    assert verify_sealed(_recommit_finding_set(truncated))["ok"]
 
 
 def test_optional_hmac_authentication_covers_the_complete_artifact(monkeypatch):
@@ -194,7 +212,7 @@ def _rechained_without_last_finding(sealed):
         previous = digest
     forged["chain"] = chain
     forged["reported_chain_length"] = len(chain)
-    return forged
+    return _recommit_finding_set(forged)
 
 
 def test_verifier_with_seal_key_rejects_an_artifact_whose_tag_was_stripped(monkeypatch):
