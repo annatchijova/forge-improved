@@ -29,7 +29,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from forge.confinement import apply_landlock
+from forge.confinement import apply_landlock, apply_metadata_filter
 
 
 _NAMED_BOUNDARY_ERRORS = {"JSONDecodeError", "ValueError", "YAMLError", "TomlDecodeError", "ForgeArtifactError"}
@@ -344,7 +344,10 @@ def _invoke_worker(root: str, module_path: str, function_name: str, target_line:
         os.environ["TMPDIR"] = sandbox
         tempfile.tempdir = sandbox
         _apply_worker_limits()
-        kernel_confined = apply_landlock(Path(sandbox)).enforced
+        landlock = apply_landlock(Path(sandbox))
+        # Landlock does not mediate chmod/chown/utime/xattrs; seccomp does.
+        metadata = apply_metadata_filter()
+        kernel_confined = landlock.enforced or metadata.enforced
         _apply_worker_sandbox(Path(sandbox))
         qualified_name = _module_name(root_path, module_path)
         if qualified_name:

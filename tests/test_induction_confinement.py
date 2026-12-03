@@ -5,6 +5,8 @@ reach the originals through ``posix``, ``_io`` or ``_socket``, or address
 files through ``dir_fd``. These tests use exactly those routes, and only
 pass when the kernel (Landlock) enforces the boundary.
 """
+import os
+
 import pytest
 
 from forge.confinement import landlock_abi
@@ -59,3 +61,37 @@ def test_target_can_still_use_tempfile_inside_the_sandbox(tmp_path):
     result = induce_hypothesis(tmp_path, "target.py", _parser_line(tmp_path), PARSER)
     assert result.status == "FALSIFIED", result
     assert "JSONDecodeError" in result.evidence
+
+
+@pytest.mark.parametrize("prelude", [
+    "    import os\n    fd = os.open({victim!r}, os.O_RDONLY)\n    os.fchmod(fd, 0o666)\n",
+    "    import posix\n    posix.chmod({victim!r}, 0o666)\n",
+    "    import posix\n    posix.utime({victim!r}, (1, 1))\n",
+    "    import os\n    os.setxattr({victim!r}, 'user.forge', b'1')\n",
+])
+def test_metadata_changes_outside_the_sandbox_are_blocked(tmp_path, prelude):
+    victim = tmp_path / "outside-victim.txt"
+    victim.write_text("keep")
+    victim.chmod(0o600)
+    before = victim.stat()
+    _target(tmp_path, prelude.format(victim=str(victim)))
+    result = induce_hypothesis(tmp_path, "target.py", _parser_line(tmp_path), PARSER)
+    assert result.status == "UNDETERMINED", result
+    after = victim.stat()
+    assert (after.st_mode, after.st_mtime_ns) == (before.st_mode, before.st_mtime_ns)
+    assert "user.forge" not in os.listxattr(victim)
+
+
+def test_io_uring_cannot_be_used_to_bypass_seccomp(tmp_path):
+    # io_uring executes operations (setxattr among them) without passing
+    # through seccomp. The worker cannot write outside its sandbox, so the
+    # target reports through its result: reaching json.loads means denied.
+    _target(tmp_path, (
+        "    import ctypes\n"
+        "    params = ctypes.create_string_buffer(120)\n"
+        "    fd = ctypes.CDLL(None, use_errno=True).syscall(425, 8, params)\n"
+        "    if fd >= 0:\n        raise RuntimeError('io_uring available to the target')\n"
+    ))
+    result = induce_hypothesis(tmp_path, "target.py", _parser_line(tmp_path), PARSER)
+    assert "io_uring available" not in result.evidence, result
+    assert result.status == "FALSIFIED", result

@@ -20,9 +20,10 @@ ruleset in the child:
 
 Reading stays unrestricted: the target must import its own modules.
 
-Known gaps, by design of Landlock itself: metadata changes (``chmod``,
-``chown``, ``utime``) are not covered, nor are UDP or pathname UNIX sockets.
-The in-process guard remains as a second layer for those cases.
+Landlock does not mediate metadata changes (``chmod``, ``chown``,
+``utime``, extended attributes). ``apply_metadata_filter`` closes that gap
+with a seccomp filter (see its docstring). UDP and pathname UNIX sockets
+remain uncovered; the in-process guard remains as a second layer.
 
 The result is reported, never assumed: ``apply_landlock`` returns the ABI it
 enforced, or a reason it could not, so callers can say how strongly a run
@@ -143,3 +144,90 @@ def apply_landlock(writable_root: Path) -> ConfinementResult:
     finally:
         os.close(ruleset_fd)
     return ConfinementResult(True, abi, f"Landlock ABI {abi} enforced")
+
+
+# --- seccomp: metadata changes Landlock does not mediate --------------------
+
+_PR_SET_SECCOMP = 22
+_SECCOMP_MODE_FILTER = 2
+_SECCOMP_RET_ALLOW = 0x7FFF0000
+_SECCOMP_RET_ERRNO = 0x00050000
+_EPERM = 1
+_BPF_LD_W_ABS = 0x20
+_BPF_JEQ_K = 0x15
+_BPF_JGE_K = 0x35
+_BPF_RET_K = 0x06
+_X32_SYSCALL_BIT = 0x40000000
+
+# io_uring runs operations (setxattr and fsetxattr among them) without
+# passing through seccomp, so its entry points are denied as well; the
+# numbers are shared by every architecture.
+_IO_URING = (425, 426, 427)
+# setxattrat/removexattrat (Linux 6.13+) share numbers across architectures.
+_XATTR_AT = (463, 466)
+_METADATA_SYSCALLS = {
+    # AUDIT_ARCH_X86_64: chmod, fchmod, chown, fchown, lchown, utime,
+    # setxattr..fremovexattr, utimes, fchownat, futimesat, fchmodat,
+    # utimensat, fchmodat2
+    "x86_64": (0xC000003E, (90, 91, 92, 93, 94, 132, 188, 189, 190, 197, 198, 199, 235, 260, 261, 268, 280, 452) + _XATTR_AT + _IO_URING),
+    # AUDIT_ARCH_AARCH64 (generic table): setxattr..fremovexattr, fchmod,
+    # fchmodat, fchownat, fchown, utimensat, fchmodat2
+    "aarch64": (0xC00000B7, (5, 6, 7, 14, 15, 16, 52, 53, 54, 55, 88, 452) + _XATTR_AT + _IO_URING),
+}
+
+
+class _SockFilter(ctypes.Structure):
+    _fields_ = [("code", ctypes.c_uint16), ("jt", ctypes.c_uint8), ("jf", ctypes.c_uint8), ("k", ctypes.c_uint32)]
+
+
+class _SockFprog(ctypes.Structure):
+    _fields_ = [("len", ctypes.c_uint16), ("filter", ctypes.POINTER(_SockFilter))]
+
+
+def _metadata_filter_program(arch: str) -> list[tuple[int, int, int, int]]:
+    audit_arch, denied = _METADATA_SYSCALLS[arch]
+    numbers = sorted(set(denied))
+    # Layout: [0] load arch, [1] arch matches? [2] deny, [3] load nr,
+    # [4] (x86_64) x32 ABI?, then one JEQ per number, then allow, then deny.
+    program: list[tuple[int, int, int, int]] = [
+        (_BPF_LD_W_ABS, 0, 0, 4),
+        (_BPF_JEQ_K, 1, 0, audit_arch),
+        (_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO | _EPERM),  # foreign architecture
+        (_BPF_LD_W_ABS, 0, 0, 0),
+    ]
+    checks: list[tuple[int, int]] = []
+    if arch == "x86_64":
+        checks.append((_BPF_JGE_K, _X32_SYSCALL_BIT))  # x32 ABI numbers
+    checks.extend((_BPF_JEQ_K, number) for number in numbers)
+    for position, (code, value) in enumerate(checks):
+        # Jump forward over the remaining checks and the allow to the deny.
+        program.append((code, len(checks) - position, 0, value))
+    program.append((_BPF_RET_K, 0, 0, _SECCOMP_RET_ALLOW))
+    program.append((_BPF_RET_K, 0, 0, _SECCOMP_RET_ERRNO | _EPERM))
+    return program
+
+
+def apply_metadata_filter() -> ConfinementResult:
+    """Irreversibly deny metadata-changing syscalls to the calling process.
+
+    Landlock confines writes but not ``chmod``/``chown``/``utime`` or
+    extended attributes, so hostile target code could still change the
+    permission bits of an outside file it can open for reading. This filter
+    returns ``EPERM`` for those syscall families, for io_uring (which would
+    bypass seccomp), for any syscall of a foreign architecture, and on
+    x86_64 for the x32 ABI. Everything else is allowed. It applies inside
+    the sandbox too: seccomp cannot see paths.
+    """
+    arch = platform.machine().lower()
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(arch, arch)
+    if platform.system() != "Linux" or arch not in _METADATA_SYSCALLS:
+        return ConfinementResult(False, 0, f"seccomp metadata filter unavailable on {platform.system()}/{arch}")
+    program = _metadata_filter_program(arch)
+    filters = (_SockFilter * len(program))(*(_SockFilter(*instruction) for instruction in program))
+    prog = _SockFprog(len(program), ctypes.cast(filters, ctypes.POINTER(_SockFilter)))
+    libc = _libc()
+    if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+        return ConfinementResult(False, 0, f"PR_SET_NO_NEW_PRIVS failed: {os.strerror(ctypes.get_errno())}")
+    if libc.prctl(_PR_SET_SECCOMP, _SECCOMP_MODE_FILTER, ctypes.byref(prog), 0, 0) != 0:
+        return ConfinementResult(False, 0, f"seccomp filter failed: {os.strerror(ctypes.get_errno())}")
+    return ConfinementResult(True, 0, f"seccomp metadata filter enforced ({arch})")

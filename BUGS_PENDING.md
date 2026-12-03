@@ -30,21 +30,6 @@ repository, a tampered artifact, or an honest operator can actually trigger.
   Because it varies by host, decide whether it enters the sealed payload
   (honest, but host-dependent) or sits beside it.
 
-### BUG-012 — Metadata writes outside the induction sandbox remain possible (`OPEN`)
-
-- **Where:** `forge/induction.py` worker, under Landlock.
-- **Reproduction:** hostile target code can `os.fchmod` (or `posix.chmod`,
-  `os.utime`) an outside file it can open for reading. Reproduced: mode
-  `0o600` changed to `0o666`.
-- **Root cause:** Landlock does not mediate metadata changes; the in-process
-  guard only catches the path forms of those calls.
-- **Severity:** low. Contents cannot be changed, but permission bits can,
-  for example making a private file world-readable.
-- **Proposed fix:** a seccomp filter denying `chmod`, `fchmod`, `fchmodat`,
-  `chown` and `utimensat` family syscalls in the worker; stdlib can install
-  one through `prctl` and `ctypes`, at the cost of per-architecture syscall
-  numbers.
-
 ## Fixed in this session
 
 | ID | Defect | Commit | Regression test |
@@ -62,6 +47,7 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-013 | `Runtime.get_findings`, the MCP `get_findings` tool (single and sharded runs) and `recommend` read sealed chains without verifying them, so an altered artifact (`verify: ok False`) delivered injected text to agents as sealed evidence; the evidence-package markdown printed `Seal: VERIFIED` whenever a chain existed. All now verify first | `bbac0d2` | `tests/test_unverified_findings_boundary.py` |
 | BUG-014 | Cross-run comparison keyed findings by line number (in evidence and inside the description), so any edit above an unchanged finding reported it as both `resolved` and `new` (false "new" alarms on every such PR in `compare_refs`); identity is now line- and column-independent, with ordinals for identical constructs. Comparison schema `1.2` | `4c347ff` | `tests/test_comparison.py` |
 | BUG-015 | `compare_runs`, `compare_refs`, the MCP `compare_audits` tool and `Runtime.get_findings` failed on every sharded run (any repository with more connected modules than `max_connected`, 100 by default); the MCP reader skipped blocked shards silently and followed absolute paths from `shards.json`. One loader now reads single and sharded runs, verifies every seal, refuses a run with an incomplete shard, and locates shards from the run directory | `59c5438` | `tests/test_sharded_run_readers.py` |
+| BUG-012 | Under Landlock, hostile target code could still change an outside file's mode, times or extended attributes (`fchmod`, `posix.chmod`, `posix.utime`, `setxattr`), since Landlock does not mediate metadata. A seccomp filter in the worker now denies those families plus io_uring, foreign-architecture and x32 syscalls | pending | `tests/test_induction_confinement.py` |
 
 ## Surfaces checked without a finding
 

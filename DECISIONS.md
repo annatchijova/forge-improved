@@ -1130,10 +1130,17 @@ scratch files run instead of being refused.
 
 ### What is still not enforced
 
-- **Metadata changes.** Landlock does not cover `chmod`, `chown` or `utime`;
-  a target can still change the mode or times of an outside file it can open
-  for reading. The in-process guard catches the path forms of these calls,
-  not `os.fchmod` on a descriptor or the `posix` originals.
+- **Metadata changes are closed by seccomp, at a cost.** Landlock does not
+  cover `chmod`, `chown`, `utime` or extended attributes, so a target could
+  change the mode of an outside file it could open for reading (reproduced:
+  `0o600` became `0o666`). The worker now also installs a seccomp filter
+  (`apply_metadata_filter`) that returns `EPERM` for those syscall families,
+  for io_uring (which executes operations, `setxattr` included, without
+  passing through seccomp), for any syscall of a foreign architecture, and
+  on x86_64 for the x32 ABI. Seccomp cannot see paths, so these calls are
+  denied inside the sandbox too; under confinement such a denial is
+  `UNDETERMINED`, never evidence. The syscall table covers x86_64 and
+  aarch64; other architectures run without this filter.
 - **UDP and pathname UNIX sockets** are not covered by Landlock's network
   rules.
 - **Hosts without Landlock** (non-Linux, older kernels, or Landlock disabled)
