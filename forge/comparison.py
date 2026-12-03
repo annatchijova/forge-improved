@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -12,14 +13,53 @@ from forge.io import load_json
 from forge.sealing import verify_sealed
 
 
+# "path/to/file.ext:42[:7]" -> "path/to/file.ext:LINE". Lines and columns locate a
+# finding; they are not part of what it is.
+_LOCATION = re.compile(r"([\w./\\-]+\.[A-Za-z0-9]+):\d+(?::\d+)?")
+
+
+def _without_lines(value: Any) -> Any:
+    if isinstance(value, str):
+        return _LOCATION.sub(r"\1:LINE", value)
+    if isinstance(value, list):
+        return [_without_lines(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _without_lines(item) for key, item in value.items()}
+    return value
+
+
 def _finding_key(finding: dict[str, Any]) -> str:
+    """Identity of a finding across runs, independent of where it sits.
+
+    The key used to include line numbers (in evidence sources and inside the
+    description), so any edit above an unchanged finding reported it as both
+    ``resolved`` and ``new``. The code excerpt in the evidence still binds
+    the identity to what was observed.
+    """
     identity = {
         "agent": finding.get("agent"),
         "module_path": finding.get("module_path"),
-        "description": finding.get("description"),
-        "evidence": finding.get("evidence", []),
+        "description": _without_lines(finding.get("description")),
+        "evidence": _without_lines(finding.get("evidence", [])),
     }
     return hashlib.sha256(canonical_json(identity).encode("utf-8")).hexdigest()
+
+
+def _keyed(findings: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Key findings, numbering identical ones in chain order.
+
+    Two identical constructs in one module share an identity once lines are
+    removed; an ordinal keeps both, so removing one of them reports exactly
+    one ``resolved`` instead of collapsing them into a single entry.
+    """
+    seen: dict[str, int] = {}
+    keyed: dict[str, dict[str, Any]] = {}
+    for finding in findings:
+        base = _finding_key(finding)
+        ordinal = seen.get(base, 0)
+        seen[base] = ordinal + 1
+        keyed[f"{base}#{ordinal}"] = finding
+    return keyed
 
 
 def _findings(run: Path) -> dict[str, dict[str, Any]]:
@@ -29,7 +69,7 @@ def _findings(run: Path) -> dict[str, dict[str, Any]]:
     verification = verify_sealed(sealed)
     if not verification["ok"]:
         raise ValueError(f"cannot compare unverified run {run}: {verification['issues']}")
-    return {_finding_key(entry["finding"]): entry["finding"] for entry in sealed.get("chain", [])}
+    return _keyed([entry["finding"] for entry in sealed.get("chain", [])])
 
 
 def _coverage(run: Path) -> Fraction:
@@ -69,7 +109,7 @@ def compare_runs(previous: str | Path, current: str | Path) -> dict[str, Any]:
     comparable = old_input["scope_hash"] == new_input["scope_hash"]
     delta = _coverage(after) - _coverage(before) if comparable else None
     return {
-        "comparison_schema_version": "1.1",
+        "comparison_schema_version": "1.2",
         "previous_run": str(before),
         "current_run": str(after),
         "previous_findings": len(old),
