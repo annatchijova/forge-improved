@@ -455,8 +455,22 @@ def _unsafe_origins_in_path_expression(argument: ast.AST, unsafe: dict[str, set[
     return _origins_reaching(argument, unsafe, _is_path_sanitizer)
 
 
-def _no_sanitizer(_value: ast.AST) -> bool:
-    return False
+_NUMERIC_CONVERSIONS = {"len", "int", "float", "bool"}
+
+
+def _is_sql_sanitizer(value: ast.AST) -> bool:
+    """Expressions whose value cannot carry text from their input.
+
+    `ph = ",".join("?" * len(chunk))` builds `?,?,?` from untrusted ids: the
+    input decides only how many placeholders there are, never what they
+    say, and the values are bound separately (SKILLS
+    sql_aggregation.py:65, reported as a CODE FACT injection). A number
+    (`len`, `int`, `float`, `bool`) and a comprehension whose element is a
+    constant (`"?" for _ in ids`) are such expressions.
+    """
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in _NUMERIC_CONVERSIONS:
+        return True
+    return isinstance(value, (ast.ListComp, ast.SetComp, ast.GeneratorExp)) and isinstance(value.elt, ast.Constant)
 
 
 def _sql_injection(tree: ast.AST):
@@ -475,14 +489,14 @@ def _sql_injection(tree: ast.AST):
             node for node in ast.walk(function)
             if enclosing_function(node) is function and isinstance(node, ast.Call)
         )
-        flows = _unsafe_param_origins(function, calls, enclosing_function, _no_sanitizer)
+        flows = _unsafe_param_origins(function, calls, enclosing_function, _is_sql_sanitizer)
         for node in calls:
             if not (
                 isinstance(node.func, ast.Attribute) and node.func.attr in _SQL_EXEC_METHODS and node.args
             ):
                 continue
             query = node.args[0]
-            origins = _origins_reaching(query, flows[node], _no_sanitizer)
+            origins = _origins_reaching(query, flows[node], _is_sql_sanitizer)
             if origins and not isinstance(query, ast.Constant):
                 control = _path_controllability(tree, function, sorted(origins)[0])
                 yield SecurityFinding("sql-injection", "", node.lineno, "unsafe SQL interpolation reaches execute() without parameter binding", control, "PLAUSIBLE")

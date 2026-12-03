@@ -303,3 +303,33 @@ def test_assignment_applies_the_same_barriers_as_the_sink(tmp_path):
     (tmp_path / "main.py").write_text("import m\n")
     result = security_audit(tmp_path, {"m.py", "main.py"})
     assert sorted(f.line for f in result.findings if f.family == "path-traversal") == [11, 14]
+
+
+def test_placeholder_and_numeric_sql_fragments_are_not_injection(tmp_path):
+    # FP-017: `",".join("?" * len(chunk))` from untrusted ids was a CODE
+    # FACT injection (SKILLS sql_aggregation.py). The input only sets how
+    # many placeholders exist. Raw values, joined values and a
+    # comprehension that reproduces them remain findings.
+    (tmp_path / "q.py").write_text(
+        "def batched(conn, ids):\n"
+        "    for i in range(0, len(ids), 999):\n"
+        "        chunk = ids[i:i + 999]\n"
+        "        ph = ','.join('?' * len(chunk))\n"
+        "        conn.execute(f'SELECT * FROM t WHERE id IN ({ph})', chunk)\n"
+        "def gen(conn, ids):\n"
+        "    ph = ', '.join('?' for _ in ids)\n"
+        "    conn.execute(f'SELECT * FROM t WHERE id IN ({ph})', ids)\n"
+        "def limit(conn, n):\n"
+        "    conn.execute(f'SELECT * FROM t LIMIT {int(n)}')\n"
+        "def raw(conn, name):\n"
+        "    conn.execute(f\"SELECT * FROM t WHERE name = '{name}'\")\n"
+        "def joined(conn, names):\n"
+        "    ph = ','.join(names)\n"
+        "    conn.execute(f'SELECT * FROM t WHERE name IN ({ph})')\n"
+        "def comp_value(conn, names):\n"
+        "    ph = ','.join(n for n in names)\n"
+        "    conn.execute(f'SELECT * FROM t WHERE name IN ({ph})')\n"
+    )
+    (tmp_path / "main.py").write_text("import q\n")
+    result = security_audit(tmp_path, {"q.py", "main.py"})
+    assert sorted(f.line for f in result.findings if f.family == "sql-injection") == [12, 15, 18]
