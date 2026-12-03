@@ -16,8 +16,22 @@ from forge.models import VerificationManifest
 GENESIS_HASH = hashlib.sha256(b"FORGE-FINDINGS-GENESIS-v1").hexdigest()
 
 
+class _MalformedArtifact(Exception):
+    """A sealed artifact whose shape or values cannot have been sealed."""
+
+
+def _verifiable_canonical(value: Any) -> str:
+    # canonical_json refuses values a seal can never contain (floats, for
+    # example). Inside verification that is a property of the input, not a
+    # programming error, and must end in a verdict rather than a traceback.
+    try:
+        return canonical_json(value)
+    except TypeError as exc:
+        raise _MalformedArtifact(f"unsealable value: {exc}") from exc
+
+
 def _digest(payload: Any, previous: str) -> str:
-    return hashlib.sha256((canonical_json(payload) + previous).encode("utf-8")).hexdigest()
+    return hashlib.sha256((_verifiable_canonical(payload) + str(previous)).encode("utf-8")).hexdigest()
 
 
 def _configured_authentication_key() -> bytes | None:
@@ -99,8 +113,51 @@ def verify_sealed(data: dict[str, Any], *, allow_unauthenticated: bool = False, 
     An accepted downgrade is still listed in ``accepted_downgrades``; it is
     never silent.
     """
+    shape_issue = _shape_issue(data)
+    if shape_issue is not None:
+        return _rejected(shape_issue)
     if data.get("canonicalize_version") != CANONICALIZE_VERSION:
-        return {"ok": False, "linkage_ok": False, "integrity_ok": False, "issues": ["unsupported canonicalize_version"]}
+        return _rejected("unsupported canonicalize_version")
+    try:
+        return _verify_well_formed(data, allow_unauthenticated, allow_ephemeral_attestation)
+    except _MalformedArtifact as exc:
+        return _rejected(f"malformed artifact: {exc}")
+
+
+def _shape_issue(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return "malformed artifact: top level is not an object"
+    if not isinstance(data.get("manifest", {}), dict):
+        return "malformed artifact: manifest is not an object"
+    chain = data.get("chain", [])
+    if not isinstance(chain, list):
+        return "malformed artifact: chain is not a list"
+    for index, entry in enumerate(chain):
+        if not isinstance(entry, dict):
+            return f"malformed artifact: chain entry {index} is not an object"
+    return None
+
+
+def _rejected(issue: str) -> dict[str, Any]:
+    """A complete result for an artifact that could not be checked at all."""
+    return {
+        "ok": False,
+        "linkage_ok": False,
+        "integrity_ok": False,
+        "authentication_ok": None,
+        "authentication_status": "NOT_CHECKED",
+        "attestation_ok": None,
+        "attestation_status": "NOT_CHECKED",
+        "accepted_downgrades": [],
+        "issues": [issue],
+    }
+
+
+def _verify_well_formed(data: dict[str, Any], allow_unauthenticated: bool, allow_ephemeral_attestation: bool) -> dict[str, Any]:
+    # Every part of an honest artifact was canonicalized when it was sealed
+    # (chain digests, attestation, authentication tag), so one check here
+    # covers every later canonicalization on the verification path.
+    _verifiable_canonical(data)
     linkage_ok = True
     integrity_ok = True
     authentication_ok: bool | None = None
@@ -120,7 +177,7 @@ def verify_sealed(data: dict[str, Any], *, allow_unauthenticated: bool = False, 
         trace = data.get("audit_trace")
         if trace is None:
             integrity_ok = False; issues.append("audit trace missing")
-        elif hashlib.sha256(canonical_json(trace).encode("utf-8")).hexdigest() != trace_hash:
+        elif hashlib.sha256(_verifiable_canonical(trace).encode("utf-8")).hexdigest() != trace_hash:
             integrity_ok = False; issues.append("audit trace hash mismatch")
     for expected_index, entry in enumerate(chain):
         index = entry.get("index")

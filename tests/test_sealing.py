@@ -248,3 +248,26 @@ def test_allow_ephemeral_attestation_never_excuses_a_wrong_persistent_token(monk
     verified = verify_sealed(forged, allow_ephemeral_attestation=True)
     assert verified["ok"] is False
     assert verified["attestation_status"] == "FAILED"
+
+
+_MALFORMED = {
+    "top-level list": lambda sealed: [1],
+    "manifest not an object": lambda sealed: {**sealed, "manifest": []},
+    "chain not a list": lambda sealed: {**sealed, "chain": "x"},
+    "chain entry not an object": lambda sealed: {**sealed, "chain": [1]},
+    "float inside a finding": lambda sealed: {**sealed, "chain": [{**sealed["chain"][0], "finding": {"score": 0.5}}]},
+    "float inside the manifest": lambda sealed: {**sealed, "manifest": {**sealed["manifest"], "ratio": 2.5}},
+    "unsupported canonicalize_version": lambda sealed: {**sealed, "canonicalize_version": "9"},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_MALFORMED))
+def test_malformed_artifacts_get_a_complete_failing_verdict_not_a_traceback(monkeypatch, case):
+    monkeypatch.setenv("FORGE_SEAL_HMAC_KEY", "test-only-external-key")
+    monkeypatch.setenv("FORGE_ATTESTATION_KEY", "test-only-persistent-attestation-key")
+    sealed = seal_manifest(_manifest())
+    honest = verify_sealed(sealed)
+    verified = verify_sealed(_MALFORMED[case](copy.deepcopy(sealed)))
+    assert verified["ok"] is False
+    assert set(verified) == set(honest)
+    assert verified["issues"]

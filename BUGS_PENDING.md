@@ -31,19 +31,6 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 - **Proposed fix:** when `manifest.finding_set_digest` is present, recompute
   it from the chain's findings and fail integrity on mismatch.
 
-### BUG-008 — `verify_sealed` crashes on malformed artifacts (`OPEN`)
-
-- **Where:** `forge/sealing.py`, `verify_sealed`.
-- **Reproduction:** `manifest` not an object, `chain` not a list, a chain
-  entry not an object, or a top-level list: each raises `AttributeError`.
-- **Root cause:** the verifier assumes the shape of the input it exists to
-  distrust.
-- **Severity:** low. It fails closed (never a false `ok`), but every
-  consumer (CLI, MCP server, reports, comparison) gets a traceback instead
-  of a verdict.
-- **Proposed fix:** validate shape first and return `ok: False` with a
-  `malformed artifact` issue.
-
 ### BUG-009 — `canonical_json` is not injective over dict keys (`LATENT`)
 
 - **Where:** `forge/canonical.py`, `_typed`.
@@ -110,6 +97,7 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-004 | With both `FORGE_SEAL_HMAC_KEY` and `FORGE_ATTESTATION_KEY` set, every honest seal failed verification | `54cef0c` | `tests/test_sealing.py` |
 | BUG-005 | A verifier holding the seal key accepted an altered artifact whose authentication tag was stripped; now `MISSING` and `ok: False` unless `--allow-unauthenticated` | `ca62707` | `tests/test_sealing.py` |
 | BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | `ca62707` | `tests/test_sealing.py` |
+| BUG-008 | `verify_sealed` crashed on 7 malformed shapes (non-object top level, manifest or chain entry; non-list chain; a float anywhere, which a JSON `0.5` produces) and returned an incomplete result for an unsupported canonicalize version; now every case is a complete `ok: False` verdict | pending | `tests/test_sealing.py` |
 
 ## Surfaces checked without a finding
 
