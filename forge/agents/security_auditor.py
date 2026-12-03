@@ -179,6 +179,61 @@ def _function_shadows_name(function: ast.FunctionDef | ast.AsyncFunctionDef | No
     return False
 
 
+# PyYAML loaders that never construct arbitrary Python objects.
+_SAFE_YAML_LOADERS = {"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"}
+
+
+def _loader_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Name):
+        return node.id
+    return None
+
+
+def _safe_local_yaml_loaders(tree: ast.Module) -> set[str]:
+    """Module classes derived from a safe loader that register no unsafe constructor.
+
+    `class DuplicateKeyLoader(yaml.SafeLoader)` used to make every
+    `yaml.load(..., Loader=DuplicateKeyLoader)` a CODE FACT "lacks SafeLoader".
+    A subclass stays safe only while the module registers on it no
+    multi-constructor and no constructor for a `python` tag: those are how a
+    safe loader is turned back into an object-constructing one.
+    """
+    classes = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+    unsafe: set[str] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        owner = _loader_name(node.func.value)
+        if owner not in classes:
+            continue
+        if node.func.attr == "add_multi_constructor":
+            unsafe.add(owner)
+        elif node.func.attr == "add_constructor":
+            tag = node.args[0] if node.args else None
+            if not (isinstance(tag, ast.Constant) and isinstance(tag.value, str) and "python" not in tag.value) and not (
+                isinstance(tag, ast.Attribute) and tag.attr.endswith("_TAG")
+            ):
+                unsafe.add(owner)
+    safe: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for name, node in classes.items():
+            if name in safe or name in unsafe:
+                continue
+            if any(_loader_name(base) in _SAFE_YAML_LOADERS | safe for base in node.bases):
+                safe.add(name)
+                changed = True
+    return safe
+
+
+def _is_safe_yaml_loader(node: ast.AST, safe_local_loaders: set[str]) -> bool:
+    name = _loader_name(node)
+    return name in _SAFE_YAML_LOADERS or name in safe_local_loaders
+
+
 def _deserialization(tree: ast.Module):
     aliases = _module_import_aliases(tree)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -201,6 +256,7 @@ def _deserialization(tree: ast.Module):
             return aliases.get(node.id)
         return None
 
+    safe_local_loaders = _safe_local_yaml_loaders(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -208,11 +264,10 @@ def _deserialization(tree: ast.Module):
         if target in {"pickle.loads", "pickle.load", "marshal.loads"}:
             yield SecurityFinding("unsafe-deserialization", "", node.lineno, f"{target} accepts serialized data without a safe structural boundary")
         elif target in {"yaml.load", "yaml.unsafe_load", "yaml.full_load"}:
-            safe = any(
-                keyword.arg == "Loader" and isinstance(keyword.value, ast.Attribute)
-                and keyword.value.attr == "SafeLoader"
-                for keyword in node.keywords
-            )
+            loader = next((keyword.value for keyword in node.keywords if keyword.arg == "Loader"), None)
+            if loader is None and target == "yaml.load" and len(node.args) >= 2:
+                loader = node.args[1]
+            safe = target == "yaml.load" and loader is not None and _is_safe_yaml_loader(loader, safe_local_loaders)
             if not safe:
                 yield SecurityFinding("unsafe-deserialization", "", node.lineno, f"{target} lacks Loader=yaml.SafeLoader")
 

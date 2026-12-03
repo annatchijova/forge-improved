@@ -249,3 +249,32 @@ def test_boundary_skill_ignores_the_receiver():
     functions = {node.name: node for node in _ast.walk(tree) if isinstance(node, _ast.FunctionDef)}
     assert receiver_of(functions["parse"]) == "self"
     assert receiver_of(functions["s"]) is None
+
+
+def test_safe_yaml_loaders_are_recognized_and_unsafe_subclasses_are_not(tmp_path):
+    # FP-015: only a Loader written as `<x>.SafeLoader` counted as safe, so a
+    # module's own SafeLoader subclass (SKILLS tools/validate_skills.py),
+    # an imported SafeLoader, CSafeLoader or a positional loader were CODE
+    # FACT findings. A subclass that registers a python-tag constructor or a
+    # multi-constructor is unsafe again.
+    (tmp_path / "y.py").write_text(
+        "import yaml\n"
+        "from yaml import SafeLoader\n"
+        "class Dup(yaml.SafeLoader):\n"
+        "    pass\n"
+        "Dup.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, lambda l, n: {})\n"
+        "class Evil(yaml.SafeLoader):\n"
+        "    pass\n"
+        "Evil.add_constructor('tag:yaml.org,2002:python/object/apply', None)\n"
+        "def f(d):\n"
+        "    a = yaml.load(d, Loader=Dup)\n"
+        "    b = yaml.load(d, Loader=SafeLoader)\n"
+        "    c = yaml.load(d, yaml.SafeLoader)\n"
+        "    e = yaml.load(d, Loader=yaml.CSafeLoader)\n"
+        "    g = yaml.load(d, Loader=Evil)\n"
+        "    h = yaml.load(d, Loader=yaml.Loader)\n"
+        "    i = yaml.load(d)\n"
+    )
+    (tmp_path / "main.py").write_text("import y\n")
+    result = security_audit(tmp_path, {"y.py", "main.py"})
+    assert sorted(f.line for f in result.findings if f.family == "unsafe-deserialization") == [14, 15, 16]
