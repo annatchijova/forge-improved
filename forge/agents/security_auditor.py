@@ -486,6 +486,16 @@ def _command_injection(tree: ast.AST):
             yield SecurityFinding("command-injection", "", node.lineno, f"unsafe command interpolation reaches {sink}", control, "PLAUSIBLE")
 
 
+# os.path functions never read or write file content. Only those that
+# compose a new path from their input can carry a traversal to a later
+# open(): join (an absolute component discards the base), abspath, relpath
+# and the expanders. Predicates (exists, isfile, getsize, ...) and
+# decompositions (split, splitext, dirname, ...) used to count as sinks too:
+# 41 of 126 findings on benign stdlib code. A predicate on untrusted input
+# is at most an existence oracle, not a path traversal.
+_OS_PATH_COMPOSERS = {"join", "abspath", "relpath", "expanduser", "expandvars"}
+
+
 def _paths(tree):
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
 
@@ -518,7 +528,7 @@ def _paths(tree):
                 and isinstance(node.func.value.value, ast.Name)
                 and node.func.value.value.id == "os"
                 and node.func.value.attr == "path"
-                and node.func.attr not in {"normpath", "realpath", "basename", "resolve"}
+                and node.func.attr in _OS_PATH_COMPOSERS
             )
             if is_os_path_operation:
                 yield SecurityFinding("path-traversal", "", node.lineno, "parameter reaches os.path operation without proven normalization", controllability, "PLAUSIBLE", node.col_offset + 1)

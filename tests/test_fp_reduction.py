@@ -191,3 +191,24 @@ def test_credential_word_as_a_modifier_is_not_a_hardcoded_credential(tmp_path):
     assert not any(path == "parser.py" for path, _ in flagged), flagged
     assert {path for path, _ in flagged} == {"settings.py"}
     assert len(findings) == 3
+
+
+def test_os_path_predicates_and_decompositions_are_not_traversal_sinks(tmp_path):
+    # FP-010: every os.path function but normpath/realpath/basename counted
+    # as a sink, so exists/isfile/splitext on a parameter (41 of 126
+    # findings on benign stdlib code) read as path traversal. Only functions
+    # that compose a new path stay sinks; open() is unchanged.
+    (tmp_path / "files.py").write_text(
+        "import os\n"
+        "def probe(name):\n"
+        "    if os.path.exists(name) and os.path.isfile(name):\n"
+        "        return os.path.splitext(name)[0], os.path.getsize(name), os.path.dirname(name)\n"
+        "def build(user_path):\n"
+        "    return os.path.join('/srv', user_path)\n"
+        "def read(user_path):\n"
+        "    return open(user_path).read()\n"
+    )
+    (tmp_path / "main.py").write_text("import files\n")
+    result = security_audit(tmp_path, {"files.py", "main.py"})
+    lines = sorted(f.line for f in result.findings if f.family == "path-traversal")
+    assert lines == [6, 8], lines
