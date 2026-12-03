@@ -939,8 +939,8 @@ class Runtime:
         comparison["comparison_artifact"] = str(comparison_path)
         return comparison
 
-    def verify_findings(self, sealed_path: str | Path) -> dict[str, Any]:
-        return read_and_verify(sealed_path)
+    def verify_findings(self, sealed_path: str | Path, *, allow_unauthenticated: bool = False, allow_ephemeral_attestation: bool = False) -> dict[str, Any]:
+        return read_and_verify(sealed_path, allow_unauthenticated=allow_unauthenticated, allow_ephemeral_attestation=allow_ephemeral_attestation)
 
     def get_findings(self, run_output_dir: str | Path, agent: str | None = None) -> list[dict[str, Any]]:
         data = load_json(Path(run_output_dir) / "verification-manifest.sealed.json", f"sealed manifest in {run_output_dir}")

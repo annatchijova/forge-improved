@@ -1140,3 +1140,34 @@ scratch files run instead of being refused.
   fall back to the in-process guard alone, which is not a boundary against
   hostile code. Whether a given induction run was kernel-confined is not yet
   recorded in the induction result; that is tracked in `BUGS_PENDING.md`.
+
+## The verifier, not the artifact, decides which seal checks apply
+
+`verify_sealed` used to read from the artifact whether a check applied: no
+`authentication` field meant `NOT_CONFIGURED`, and `source_attestation_mode:
+EPHEMERAL` (or no attestation at all) meant "unverifiable", both with
+`ok: True`. An attacker who altered the findings and rebuilt the hash chain
+could therefore drop the HMAC tag, or declare the attestation ephemeral, and
+pass a verifier that held the very keys meant to stop them. Both were
+reproduced before the change.
+
+The rule now is that the verifier's configuration decides:
+
+- a verifier holding `FORGE_SEAL_HMAC_KEY` requires a tag; a missing one is
+  `authentication_status: MISSING` and `ok: False`;
+- a verifier holding `FORGE_ATTESTATION_KEY` requires a persistent
+  attestation; an `EPHEMERAL` or missing one is `ok: False`.
+
+A verifier without a key keeps the old behavior, because it cannot demand
+what it cannot check.
+
+This makes artifacts sealed before a key existed fail on a machine that has
+one. Accepting them is a deliberate act, not a default:
+`forge verify --allow-unauthenticated` and `--allow-ephemeral-attestation`
+(also keyword arguments of `verify_sealed`, `read_and_verify` and
+`Runtime.verify_findings`). An accepted downgrade is listed in
+`accepted_downgrades` in the result, and the flags only accept the *absence*
+of a check: a wrong tag or a wrong persistent token still fails. The MCP
+server keeps the strict default and exposes no flag, so an agent cannot
+choose a weaker verification for itself.
+

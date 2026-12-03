@@ -17,39 +17,6 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 
 ## Open
 
-### BUG-005 — A verifier holding the seal key accepts an artifact with the MAC stripped (`DECISION`)
-
-- **Where:** `forge/sealing.py`, `verify_sealed`.
-- **Reproduction:** with `FORGE_SEAL_HMAC_KEY` set at both seal and verify
-  time, remove a finding, rebuild the hash chain, and delete the
-  `authentication` field. `verify_sealed` returns `ok: True` with
-  `authentication_status: NOT_CONFIGURED`.
-- **Root cause:** whether authentication is required is read from the
-  artifact (presence of the field), not from the verifier's configuration.
-  The party being checked chooses whether it is checked.
-- **Severity:** high where the out-of-band key is the trust anchor, which is
-  the only reason to configure it. Without a key, the documented limitation
-  ("a full-access attacker can forge a consistent replacement chain") already
-  applies.
-- **Proposed fix:** when the verifier has the key, a missing tag is
-  `authentication_status: MISSING` and `ok: False`.
-- **Decision needed:** this makes artifacts sealed without a key fail on a
-  machine that has one. An explicit "accept unauthenticated" flag would keep
-  old artifacts verifiable on purpose rather than by default.
-
-### BUG-006 — A sealed artifact can downgrade its own attestation mode (`DECISION`)
-
-- **Where:** `forge/sealing.py`, `verify_sealed`.
-- **Reproduction:** with `FORGE_ATTESTATION_KEY` set, alter the findings and
-  set `source_attestation_mode` to `EPHEMERAL`. Verification reports
-  `EPHEMERAL_UNVERIFIABLE`, `attestation_ok: None`, and `ok: True`.
-- **Root cause:** same class as BUG-005; the artifact declares which check
-  applies to it.
-- **Severity:** medium. The status string is honest, but `ok: True` is what
-  consumers (reports, comparison, mining) gate on.
-- **Proposed fix:** with a persistent key configured, an `EPHEMERAL` claim
-  is `ok: False` unless explicitly accepted, as in BUG-005.
-
 ### BUG-007 — `finding_set_digest` is written but never verified (`OPEN`)
 
 - **Where:** `forge/sealing.py`, `seal_manifest` writes it; `verify_sealed`
@@ -141,6 +108,8 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-002 | Induction wrote `__pycache__/*.pyc` into the audited tree, breaking the read-only audit path | `fd71723` | `tests/test_induction_sandbox.py` |
 | BUG-003 | The in-process guard was bypassed by `posix`, `_io`, `_socket`, `os.fork`, any `dir_fd` call, and fd-based `chmod`/`utime`; fixed at the kernel with Landlock, remaining gaps in BUG-011 and BUG-012 | `09ee7ce` | `tests/test_induction_confinement.py` |
 | BUG-004 | With both `FORGE_SEAL_HMAC_KEY` and `FORGE_ATTESTATION_KEY` set, every honest seal failed verification | `54cef0c` | `tests/test_sealing.py` |
+| BUG-005 | A verifier holding the seal key accepted an altered artifact whose authentication tag was stripped; now `MISSING` and `ok: False` unless `--allow-unauthenticated` | see git log | `tests/test_sealing.py` |
+| BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | see git log | `tests/test_sealing.py` |
 
 ## Surfaces checked without a finding
 

@@ -5,6 +5,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from forge.models import Evidence, Finding, VerificationManifest
 from forge.sealing import seal_manifest, verify_sealed, write_findings_jsonl
 
@@ -177,3 +179,72 @@ def test_seal_verifies_with_both_authentication_and_persistent_attestation_keys(
     assert failed["ok"] is False
     assert failed["authentication_status"] == "FAILED"
     assert failed["attestation_status"] == "FAILED"
+
+
+def _rechained_without_last_finding(sealed):
+    """Return an attacker's copy: last finding removed and the chain rebuilt."""
+    from forge.sealing import GENESIS_HASH, _digest
+
+    forged = copy.deepcopy(sealed)
+    findings = [entry["finding"] for entry in forged["chain"]][:-1]
+    previous, chain = GENESIS_HASH, []
+    for index, finding in enumerate(findings):
+        digest = _digest({"index": index, "finding": finding}, previous)
+        chain.append({"index": index, "prev_hash": previous, "finding": finding, "hash": digest})
+        previous = digest
+    forged["chain"] = chain
+    forged["reported_chain_length"] = len(chain)
+    return forged
+
+
+def test_verifier_with_seal_key_rejects_an_artifact_whose_tag_was_stripped(monkeypatch):
+    monkeypatch.setenv("FORGE_SEAL_HMAC_KEY", "test-only-external-key")
+    monkeypatch.delenv("FORGE_ATTESTATION_KEY", raising=False)
+    forged = _rechained_without_last_finding(seal_manifest(_manifest()))
+    forged.pop("authentication")
+
+    verified = verify_sealed(forged)
+    assert verified["ok"] is False
+    assert verified["authentication_status"] == "MISSING"
+
+    accepted = verify_sealed(forged, allow_unauthenticated=True)
+    assert accepted["ok"] is True
+    assert accepted["authentication_status"] == "MISSING"
+    assert accepted["accepted_downgrades"]
+
+
+def test_allow_unauthenticated_never_excuses_a_wrong_tag(monkeypatch):
+    monkeypatch.setenv("FORGE_SEAL_HMAC_KEY", "test-only-external-key")
+    forged = _rechained_without_last_finding(seal_manifest(_manifest()))
+    verified = verify_sealed(forged, allow_unauthenticated=True)
+    assert verified["ok"] is False
+    assert verified["authentication_status"] == "FAILED"
+
+
+@pytest.mark.parametrize("downgrade", ["ephemeral", "absent"])
+def test_verifier_with_attestation_key_rejects_a_downgraded_attestation(monkeypatch, downgrade):
+    monkeypatch.delenv("FORGE_SEAL_HMAC_KEY", raising=False)
+    monkeypatch.setenv("FORGE_ATTESTATION_KEY", "test-only-persistent-attestation-key")
+    forged = _rechained_without_last_finding(seal_manifest(_manifest()))
+    if downgrade == "ephemeral":
+        forged["source_attestation_mode"] = "EPHEMERAL"
+    else:
+        forged.pop("source_attestation")
+        forged.pop("source_attestation_mode")
+
+    verified = verify_sealed(forged)
+    assert verified["ok"] is False
+    assert verified["attestation_ok"] is False
+
+    accepted = verify_sealed(forged, allow_ephemeral_attestation=True)
+    assert accepted["ok"] is True
+    assert accepted["attestation_ok"] is None
+    assert accepted["accepted_downgrades"]
+
+
+def test_allow_ephemeral_attestation_never_excuses_a_wrong_persistent_token(monkeypatch):
+    monkeypatch.setenv("FORGE_ATTESTATION_KEY", "test-only-persistent-attestation-key")
+    forged = _rechained_without_last_finding(seal_manifest(_manifest()))
+    verified = verify_sealed(forged, allow_ephemeral_attestation=True)
+    assert verified["ok"] is False
+    assert verified["attestation_status"] == "FAILED"

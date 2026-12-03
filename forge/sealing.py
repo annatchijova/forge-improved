@@ -85,7 +85,20 @@ def seal_findings(findings: list[dict[str, Any]], metadata: dict[str, Any] | Non
     return sealed
 
 
-def verify_sealed(data: dict[str, Any]) -> dict[str, Any]:
+def verify_sealed(data: dict[str, Any], *, allow_unauthenticated: bool = False, allow_ephemeral_attestation: bool = False) -> dict[str, Any]:
+    """Verify a sealed artifact against what *this verifier* can check.
+
+    Which checks apply is decided by the verifier's configuration, never by
+    the artifact: a verifier holding ``FORGE_SEAL_HMAC_KEY`` requires an
+    authentication tag, and one holding ``FORGE_ATTESTATION_KEY`` requires a
+    persistent source attestation. Otherwise an altered artifact could drop
+    its tag, or declare itself ``EPHEMERAL`` or unattested, and pass.
+
+    ``allow_unauthenticated`` and ``allow_ephemeral_attestation`` accept such
+    artifacts on purpose (for example, ones sealed before a key existed).
+    An accepted downgrade is still listed in ``accepted_downgrades``; it is
+    never silent.
+    """
     if data.get("canonicalize_version") != CANONICALIZE_VERSION:
         return {"ok": False, "linkage_ok": False, "integrity_ok": False, "issues": ["unsupported canonicalize_version"]}
     linkage_ok = True
@@ -95,6 +108,7 @@ def verify_sealed(data: dict[str, Any]) -> dict[str, Any]:
     attestation_ok: bool | None = None
     attestation_status = "NOT_PRESENT"
     issues: list[str] = []
+    accepted_downgrades: list[str] = []
     chain = data.get("chain", [])
     # This is informational only: an attacker can edit it after truncating.
     if data.get("reported_chain_length") != len(chain):
@@ -123,7 +137,14 @@ def verify_sealed(data: dict[str, Any]) -> dict[str, Any]:
             issues.append(f"entry {expected_index}: hash mismatch")
         previous = entry.get("hash", "")
     authentication = data.get("authentication")
-    if authentication is not None:
+    if authentication is None and _configured_authentication_key() is not None:
+        authentication_status = "MISSING"
+        if allow_unauthenticated:
+            accepted_downgrades.append("authentication tag missing; accepted by allow_unauthenticated")
+        else:
+            authentication_ok = False
+            issues.append("authentication tag missing although this verifier holds the seal key")
+    elif authentication is not None:
         if not isinstance(authentication, dict) or authentication.get("scheme") != "HMAC-SHA256":
             authentication_ok = False
             authentication_status = "UNSUPPORTED"
@@ -141,7 +162,15 @@ def verify_sealed(data: dict[str, Any]) -> dict[str, Any]:
                     issues.append("authentication tag mismatch")
     source_attestation = data.get("source_attestation")
     source_mode = data.get("source_attestation_mode")
-    if source_attestation is not None:
+    verifier_persistent = attestation_mode() == "PERSISTENT"
+    if verifier_persistent and (source_attestation is None or source_mode == "EPHEMERAL"):
+        attestation_status = "NOT_PRESENT" if source_attestation is None else "EPHEMERAL_UNVERIFIABLE"
+        if allow_ephemeral_attestation:
+            accepted_downgrades.append(f"source attestation {attestation_status}; accepted by allow_ephemeral_attestation")
+        else:
+            attestation_ok = False
+            issues.append(f"source attestation {attestation_status} although this verifier holds the persistent attestation key")
+    elif source_attestation is not None:
         if source_mode == "EPHEMERAL":
             attestation_status = "EPHEMERAL_UNVERIFIABLE"
         elif source_mode == "PERSISTENT":
@@ -169,6 +198,7 @@ def verify_sealed(data: dict[str, Any]) -> dict[str, Any]:
         "authentication_status": authentication_status,
         "attestation_ok": attestation_ok,
         "attestation_status": attestation_status,
+        "accepted_downgrades": accepted_downgrades,
         "issues": issues,
     }
 
@@ -181,8 +211,8 @@ def write_sealed_findings(findings: list[dict[str, Any]], metadata: dict[str, An
     Path(destination).write_text(json.dumps(seal_findings(findings, metadata, audit_trace), sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
-def read_and_verify(destination: str | Path) -> dict[str, Any]:
-    return verify_sealed(load_json(destination, f"sealed manifest {destination}"))
+def read_and_verify(destination: str | Path, *, allow_unauthenticated: bool = False, allow_ephemeral_attestation: bool = False) -> dict[str, Any]:
+    return verify_sealed(load_json(destination, f"sealed manifest {destination}"), allow_unauthenticated=allow_unauthenticated, allow_ephemeral_attestation=allow_ephemeral_attestation)
 
 
 FINDINGS_JSONL_SCHEMA_VERSION = "1.0"
