@@ -128,8 +128,8 @@ already detected).
 
 | Gap | Commit | Regression test |
 |---|---|---|
-| C#: SQL built by assignment to `CommandText` (`cmd.CommandText = $"... {id}"`, or inside a `new SqlCommand { ... }` initializer) was never seen, since the rule only inspected call arguments; same construction and SQL-keyword conditions now apply to the assignment | pending | `tests/test_languages.py` |
-| Ruby: `open(x)` / `Kernel.open(x)` with a non-literal argument runs a command when it starts with a pipe; now reported as `subprocess` (`File.open`, `obj.open`, `URI.open` and literal arguments are not) | pending | `tests/test_languages.py` |
+| C#: SQL built by assignment to `CommandText` (`cmd.CommandText = $"... {id}"`, or inside a `new SqlCommand { ... }` initializer) was never seen, since the rule only inspected call arguments; same construction and SQL-keyword conditions now apply to the assignment | `ed73418` | `tests/test_languages.py` |
+| Ruby: `open(x)` / `Kernel.open(x)` with a non-literal argument runs a command when it starts with a pipe; now reported as `subprocess` (`File.open`, `obj.open`, `URI.open` and literal arguments are not) | `ed73418` | `tests/test_languages.py` |
 
 Still open, by choice: Ruby `obj.send(params[:m])` (dynamic dispatch), Java
 `ScriptEngine.eval(...)` (`eval` is too generic a method name without type
