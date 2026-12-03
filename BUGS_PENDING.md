@@ -108,8 +108,8 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-002 | Induction wrote `__pycache__/*.pyc` into the audited tree, breaking the read-only audit path | `fd71723` | `tests/test_induction_sandbox.py` |
 | BUG-003 | The in-process guard was bypassed by `posix`, `_io`, `_socket`, `os.fork`, any `dir_fd` call, and fd-based `chmod`/`utime`; fixed at the kernel with Landlock, remaining gaps in BUG-011 and BUG-012 | `09ee7ce` | `tests/test_induction_confinement.py` |
 | BUG-004 | With both `FORGE_SEAL_HMAC_KEY` and `FORGE_ATTESTATION_KEY` set, every honest seal failed verification | `54cef0c` | `tests/test_sealing.py` |
-| BUG-005 | A verifier holding the seal key accepted an altered artifact whose authentication tag was stripped; now `MISSING` and `ok: False` unless `--allow-unauthenticated` | see git log | `tests/test_sealing.py` |
-| BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | see git log | `tests/test_sealing.py` |
+| BUG-005 | A verifier holding the seal key accepted an altered artifact whose authentication tag was stripped; now `MISSING` and `ok: False` unless `--allow-unauthenticated` | `ca62707` | `tests/test_sealing.py` |
+| BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | `ca62707` | `tests/test_sealing.py` |
 
 ## Surfaces checked without a finding
 
