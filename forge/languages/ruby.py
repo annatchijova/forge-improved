@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 
-from forge.languages.engine import call_span, credential_findings, sql_findings, untainted_names
+from forge.languages.engine import argument_spans, call_span, credential_findings, span_lines, sql_findings, untainted_names
 from forge.languages.spec import LanguagePack, LexicalFinding, ScanContext, SinkRule, StringRule
 
 
@@ -40,6 +40,35 @@ _SQL_FRAGMENT = re.compile(r"\.(?:where|having|order|group|joins|pluck)\s*\(")
 # the call rather than as inert text.
 _SQL_CONSTRUCTED = re.compile(r"#\{|[\"']\s*\+|\+\s*[\"']|%\s*\[")
 _UNSAFE_LOAD = re.compile(r"\bMarshal\.load\s*\(|\b(?:YAML|Psych)\.(?:load|load_file)\s*\(")
+
+
+# Kernel#open runs a command when its argument starts with "|", so
+# open(params[:f]) is command execution, not a file read. File.open and
+# obj.open are excluded by the lookbehind; a literal argument is not reported.
+# Calls without parentheses (`open x`) are not recognized.
+_KERNEL_OPEN = re.compile(r"(?<![\w.:])open\s*\(|\bKernel\.open\s*\(")
+_PURE_LITERAL = re.compile(r"""^\s*(?:'[^'\\]*'|"[^"\\#]*")\s*$""")
+
+
+def _kernel_open(context: ScanContext) -> list[LexicalFinding]:
+    findings: list[LexicalFinding] = []
+    for number, masked in enumerate(context.masked, 1):
+        match = _KERNEL_OPEN.search(masked)
+        if not match:
+            continue
+        span_masked, span_raw = span_lines(context, number)
+        located = _KERNEL_OPEN.search(span_masked)
+        if located is None:
+            continue
+        spans = argument_spans(span_masked, span_masked.find("(", located.start()))
+        if not spans or _PURE_LITERAL.match(span_raw[spans[0][0]:spans[0][1]]):
+            continue
+        findings.append(LexicalFinding(
+            "subprocess", context.path, number,
+            "Kernel#open with a non-literal argument runs a command when it starts with a pipe",
+            column=match.start() + 1, language="Ruby",
+        ))
+    return findings
 
 
 def _credentials(context: ScanContext) -> list[LexicalFinding]:
@@ -137,7 +166,7 @@ PACK = LanguagePack(
     ),
     sanitizers=_PATH_NORMALIZERS,
     interpolation_markers=("#{", "+"),
-    custom_rules=(_path_boundaries, _sql_boundaries, _unsafe_deserialization, _credentials),
+    custom_rules=(_path_boundaries, _sql_boundaries, _unsafe_deserialization, _credentials, _kernel_open),
     syntax_commands={extension: ("ruby", "-c") for extension in (".rb", ".rake")},
     entry_point_names=frozenset({"application.rb", "config.ru", "Rakefile"}),
     entry_point_patterns=(

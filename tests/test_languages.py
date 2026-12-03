@@ -871,3 +871,52 @@ def test_a_constructed_bound_parameter_is_still_not_an_injection():
     # argument-zero restriction was added to remove.
     source = 'err := db.QueryRow("SELECT count(*) FROM e WHERE ts > $1", fmt.Sprintf("%s", since)).Scan(&n)\n'
     assert not families(GO, source)
+
+
+def test_js_child_process_is_seen_through_every_import_form():
+    # BUG-025: a line was skipped when it merely contained the text
+    # "require" or "import" (so `exec(required)` was invisible), module
+    # aliases (`cp.exec`), chained `require(...).exec` and the `node:`
+    # specifier were not bound at all.
+    source = (
+        "const { exec } = require('child_process');\n"
+        "const cp = require('child_process');\n"
+        "import * as proc from 'node:child_process';\n"
+        "import { execSync as run } from 'child_process';\n"
+        "exec('cat ' + importantFile);\n"
+        "exec(required);\n"
+        "cp.exec(`ls ${importantFile}`);\n"
+        "require('child_process').exec(required);\n"
+        "require('node:child_process').spawn(required);\n"
+        "proc.execFile(required);\n"
+        "run(required);\n"
+        "db.exec(required);\n"
+        "something.cp.exec(required);\n"
+    )
+    lines = sorted(line for family, line in families(JS, source) if family == "subprocess")
+    assert lines == [5, 6, 7, 8, 9, 10, 11]
+
+
+def test_csharp_command_text_assignment_is_a_sql_boundary():
+    # The SQL rule only saw call arguments; the most common ADO.NET form
+    # assigns the query to CommandText.
+    source = (
+        'cmd.CommandText = $"SELECT * FROM t WHERE id = {id}";\n'
+        'var c = new SqlCommand { CommandText = "DELETE FROM t WHERE id = " + id };\n'
+        'cmd.CommandText = "SELECT * FROM t WHERE id = @id";\n'
+        "if (cmd.CommandText == query) { }\n"
+        'label.CommandText = $"Hello {name}";\n'
+    )
+    assert sorted(line for family, line in families(CSHARP, source) if family == "sql-injection") == [1, 2]
+
+
+def test_ruby_kernel_open_with_a_non_literal_argument_is_command_execution():
+    # Kernel#open runs a command when its argument starts with "|".
+    source = (
+        "open(params[:f])\n"
+        "Kernel.open(params[:f])\n"
+        "open('config.yml')\n"
+        "conn.open(x)\n"
+        "URI.open(url)\n"
+    )
+    assert sorted(line for family, line in families(RUBY, source) if family == "subprocess") == [1, 2]

@@ -15,9 +15,32 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | `LATENT` | The defect is real in the code; no reachable trigger found yet |
 | `FIXED` | Fixed, with a regression test that fails without the fix |
 
+## Decisions awaiting the maintainer
+
+Each needs a contract choice before code changes; the evidence is in the
+entry below.
+
+1. **BUG-016 — is an unhandled `json.loads` that lets `JSONDecodeError`
+   escape a finding?** If yes, induction must treat a named error escaping
+   its function as a boundary gap. If no, the canonical case
+   `recall-parser-boundary` is wrong and becomes falsified by induction
+   (static detection stays). The detector fix for `def parse(` lines applies
+   either way; it is prepared in `docs/patches/bug016-def-line-parser.patch`
+   (detector change plus corpus line 3 -> 4) and kept out of the code until
+   this is decided.
+2. **BUG-011 — does the induction confinement level enter the seal?** Inside
+   the sealed payload it is honest but makes the seal host-dependent (the
+   same code sealed on a host with and without Landlock differs); beside it,
+   the seal stays reproducible but the guarantee is not sealed.
+3. **Open question — should `forge/report.py` render findings of an artifact
+   that failed verification?** It does, under a FAILED banner;
+   `forge/tiered_report.py` withholds them.
+4. **Open question — should stale baseline gaps fail the recall gate?** They
+   are reported but do not fail it.
+
 ## Open
 
-### BUG-011 — Induction results do not record whether the worker was kernel-confined (`OPEN`)
+### BUG-011 — Induction results do not record whether the worker was kernel-confined (`DECISION`)
 
 - **Where:** `forge/induction.py`, `forge/confinement.py`.
 - **Root cause:** `apply_landlock` reports its result, but only a boolean
@@ -29,6 +52,11 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 - **Proposed fix:** add the confinement level to the induction record.
   Because it varies by host, decide whether it enters the sealed payload
   (honest, but host-dependent) or sits beside it.
+- **Why it weighs more now:** since BUG-019, a confined worker cannot read
+  host files, `/proc` or the auditor's keys, while an unconfined one (no
+  Landlock) still can read files and `/proc`. Whether a given verdict was
+  produced under that protection is now a material fact about the evidence,
+  and the record still does not carry it.
 
 ### BUG-016 — Parser hypotheses anchored on `def parse(` lines, and induction verdicts depended on it (`DECISION`)
 
@@ -89,6 +117,23 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-021 | Policy exclusion matched generic output-directory names (`target`, `build`, `dist`, `results`, `artifacts`, `dependencies`, ...) as any path component at any depth, so imported application packages such as `target/` or `app/results/` were never analyzed (reproduced: 0 findings over an `eval` and a credential) and the report called them dependency or build output. Those names now exclude only when the directory is not a Python package; dependency trees and caches stay unconditional | `a2e4e19` | `tests/test_symlink_boundary.py` |
 | BUG-022 | The proposal loop ran the audited repository's tests with the auditor's full environment and copied their output into `loop-report.json`; a `run_tests.py` printing `FORGE_SEAL_HMAC_KEY` and `FORGE_ATTESTATION_KEY` put both keys in the report (reproduced). The test subprocess now runs without FORGE's signing keys; the rest of the environment is kept for the repository's own configuration | `5c6566b` | `tests/test_loop.py` |
 | BUG-023 | CRONOS chain verification passed after the newest entries were deleted: removal breaks no backward link (reproduced: `verify()` stayed `(True, [])`). Verification now also requires every closed trace's recorded `entry_hash` to exist in the chain. An editor who deletes both trace rows and entries remains undetectable without a key or external anchor, now stated in the module | `70e6f40` | `tests/test_runtime_trace.py` |
+| BUG-024 | Triage decided duplication before connectivity, so committing an identical copy of an imported module (`evil_backup.py`) made both copies DUPLICATE and the module the entry point executes was never analyzed (reproduced: 0 findings, COMPLETE disposition). Connectivity now wins; unconnected copies stay DUPLICATE. On the `SKILLS` repository this had kept six executable scripts with copies under `red-team/` (12 files) out of every audit: findings 7 -> 27 | `35119c4` | `tests/test_triage_classes.py` |
+| BUG-025 | The JavaScript `child_process` rule skipped every line that merely contained the text `require` or `import`, so `exec("cat " + importantFile)` and `exec(required)` were invisible (reproduced); and despite its comment it bound only destructured imports, so `const cp = require(...); cp.exec(...)`, `import * as p from ...`, chained `require("child_process").exec(...)` and the `node:` specifier were never seen. Only real import declarations are skipped now, and module aliases, chained calls and `node:` are bound | `54ea3e7` | `tests/test_languages.py` |
+
+## Detection gaps closed
+
+Not logic defects: idiomatic vulnerable forms the language packs did not
+recognize, found by probing each pack with common forms (35 of 39 were
+already detected).
+
+| Gap | Commit | Regression test |
+|---|---|---|
+| C#: SQL built by assignment to `CommandText` (`cmd.CommandText = $"... {id}"`, or inside a `new SqlCommand { ... }` initializer) was never seen, since the rule only inspected call arguments; same construction and SQL-keyword conditions now apply to the assignment | `ed73418` | `tests/test_languages.py` |
+| Ruby: `open(x)` / `Kernel.open(x)` with a non-literal argument runs a command when it starts with a pipe; now reported as `subprocess` (`File.open`, `obj.open`, `URI.open` and literal arguments are not) | `ed73418` | `tests/test_languages.py` |
+
+Still open, by choice: Ruby `obj.send(params[:m])` (dynamic dispatch), Java
+`ScriptEngine.eval(...)` (`eval` is too generic a method name without type
+information), and Ruby `open x` without parentheses.
 
 ## Surfaces checked without a finding
 
@@ -102,6 +147,45 @@ visible:
   class attribute.
 - **`forge/multi_agent.py` external attestation**: verifies payloads that
   carry no authentication tag, so BUG-004 does not affect it.
+- **Option injection through `audit_ref`/`compare_refs`**: `resolve_ref`,
+  `merge_base` and `changed_files` reject `--output=...`, `-h`, `--all`,
+  `--git-dir=...`, `@{-1}` and similar refs against real git (only the
+  directly called `archive_ref` was exposed: BUG-017).
+- **`--verify-syntax`**: `ruby -c`, `php -l` and `node --check` parse without
+  executing the audited code.
+- **Writes into the audited tree without induction**: a full audit with
+  induction disabled leaves no `__pycache__` or other file behind.
+- **CRONOS `steps_hash` downgrade**: nulling it changes the entry hash and
+  breaks the cascade; deleting a trace's steps is detected.
+- **Regular-expression denial of service in the language packs**: the 103
+  compiled patterns of the language packs and lexical agents were run
+  against 48 adversarial inputs of 3,000 repetitions (spaces, identifiers,
+  parentheses, quotes, separators, call prefixes) with no case above 0.2 s;
+  full audits of twelve adversarial 20,000-repetition files per language
+  (nested parentheses, unterminated strings and comments, long
+  concatenations, generics, templates, heredocs) finished within 2 s, and
+  quadrupling the input to 80,000 roughly tripled the time (linear).
+
+- **Sharding invariant**: the same repository audited unsharded and with
+  `max_connected=3` yields the same finding set by the line-independent
+  identity of BUG-014 (corpus 112 = 112, stdlib 41 = 41, SKILLS 27 = 27; no
+  finding exclusive to either mode).
+- **MCP `run_skill`**: the skill name is checked against the loaded skills,
+  and the skills root is the package's own directory, not a caller-supplied
+  path; unsandboxed plugin execution is the documented threat model in
+  `DECISIONS.md`.
+
+## Surfaces not yet reviewed
+
+- Language packs (Java, C#, Ruby, PHP, C/C++, JavaScript/TypeScript) beyond
+  the benign-code audits recorded in `DECISIONS.md` and the denial-of-service
+  check above: their detection rules have not been audited for false
+  negatives or evasion.
+- The MCP servers as a whole (`forge/mcp_server.py`, `forge/loop_mcp.py`,
+  `forge/cronos_mcp_server.py`) beyond the tools touched by BUG-013, BUG-015
+  and BUG-022.
+- The specialized agents (`forge/agents/`) beyond the false positives in
+  `docs/false-positive-ledger.md` (FP-009 to FP-020).
 
 ## Open questions (not yet bugs)
 
