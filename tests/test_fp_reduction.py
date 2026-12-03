@@ -333,3 +333,32 @@ def test_placeholder_and_numeric_sql_fragments_are_not_injection(tmp_path):
     (tmp_path / "main.py").write_text("import q\n")
     result = security_audit(tmp_path, {"q.py", "main.py"})
     assert sorted(f.line for f in result.findings if f.family == "sql-injection") == [12, 15, 18]
+
+
+def test_failure_boundary_for_commands_is_the_enclosing_try_not_nearby_text():
+    # FP-020: a `try:` within the four preceding lines counted as a failure
+    # boundary, so a call wrapped by a try further up was reported and an
+    # unrelated nearby `try:` would suppress a real one. A call inside an
+    # except handler is not protected by that try.
+    from forge.hypotheses import _candidates
+
+    source = (
+        "import subprocess\n"
+        "def wrapped(rev):\n"
+        "    try:\n"
+        "        a = 1\n"
+        "        b = 2\n"
+        "        c = 3\n"
+        "        d = 4\n"
+        "        return subprocess.check_output(['git', 'show', rev])\n"
+        "    except subprocess.CalledProcessError:\n"
+        "        raise ValueError('bad rev')\n"
+        "def unrelated(rev):\n"
+        "    try:\n"
+        "        x = int(rev)\n"
+        "    except ValueError:\n"
+        "        x = 0\n"
+        "    return subprocess.check_output(['git', 'show', rev])\n"
+    ).splitlines()
+    hypotheses, _omitted = _candidates("c.py", tuple(source), "Python")
+    assert [h.file_lines for h in hypotheses] == [(16,)]

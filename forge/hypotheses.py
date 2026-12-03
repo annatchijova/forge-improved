@@ -104,8 +104,30 @@ def _has_explicit_parser_handler(source: tuple[str, ...], line_number: int) -> b
     return False
 
 
+def _enclosed_by_try(tree: ast.AST | None, source: tuple[str, ...], number: int) -> bool:
+    """Whether line `number` sits in the body of a try that has a handler.
+
+    The rule used to look for the text `try:` in the four preceding lines:
+    a call wrapped by a try five lines up was "without an enclosing failure
+    boundary", and an unrelated `try:` just above suppressed a real one.
+    Without an AST (a file that does not parse) the textual window remains,
+    as an explicit degradation.
+    """
+    if tree is None:
+        return any("try:" in source[i] for i in range(max(0, number - 4), number))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Try) and node.handlers:
+            if any(statement.lineno <= number <= (statement.end_lineno or statement.lineno) for statement in node.body):
+                return True
+    return False
+
+
 def _candidates(module_path: str, source: tuple[str, ...], language: str) -> list[Hypothesis]:
     candidates: list[tuple[str, int, str]] = []
+    try:
+        tree: ast.AST | None = ast.parse("\n".join(source))
+    except (SyntaxError, ValueError):
+        tree = None
     matching_source = _mask_string_literals(source)
     for number, (line, matching_line) in enumerate(zip(source, matching_source), 1):
         stripped = _code_before_comment(line).strip()
@@ -117,7 +139,7 @@ def _candidates(module_path: str, source: tuple[str, ...], language: str) -> lis
             if re.search(r"\bshell\s*=\s*True\b", matching_stripped):
                 candidates.append((f"The subprocess call `{stripped}` at {module_path}:{number} enables shell=True, so command data may cross a shell interpretation boundary.", number, "Invoke the call with a harmless metacharacter fixture in the isolated harness; a named rejection without shell expansion falsifies the hypothesis."))
                 continue
-            if not any("try:" in source[i] for i in range(max(0, number - 4), number)):
+            if not _enclosed_by_try(tree, source, number):
                 candidates.append((f"The dynamic command invocation `{stripped}` at {module_path}:{number} may pass attacker-controlled arguments without an enclosing failure boundary.", number, f"Invoke this call with a harmless invalid executable and a shell metacharacter fixture; an explicit exception path with no command execution falsifies the hypothesis."))
         if re.search(r"\.execute(?:many|script)?\s*\(", matching_stripped) and ("f\"" in stripped or "f'" in stripped or "+" in matching_stripped):
             candidates.append((f"The SQL execution call `{stripped}` at {module_path}:{number} may concatenate input into a query without parameter binding.", number, f"Invoke this call with a harmless metacharacter fixture against an in-memory SQL probe; a parameterized boundary with no dynamic query reaching the probe falsifies the hypothesis."))
