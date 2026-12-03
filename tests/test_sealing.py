@@ -289,3 +289,12 @@ def test_malformed_artifacts_get_a_complete_failing_verdict_not_a_traceback(monk
     assert verified["ok"] is False
     assert set(verified) == set(honest)
     assert verified["issues"]
+
+
+def test_canonical_json_refuses_non_string_keys_instead_of_colliding_them():
+    # str() coercion made these two different payloads encode identically,
+    # silently dropping the value under the integer key.
+    with pytest.raises(TypeError, match="non-string keys"):
+        canonical_json({1: "dropped", "1": "kept"})
+    with pytest.raises(TypeError, match="non-string keys"):
+        canonical_json({"outer": {2: "nested"}})

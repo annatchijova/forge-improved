@@ -22,7 +22,13 @@ def _typed(value: Any) -> Any:
     if is_dataclass(value):
         return _typed(asdict(value))
     if isinstance(value, dict):
-        return {"type": "dict", "value": {str(k): _typed(value[k]) for k in sorted(value, key=str)}}
+        # Coercing keys with str() made {1: a, "1": b} and {"1": b} encode
+        # identically, silently dropping a; a seal over it did not cover it.
+        # Sealed payloads come from JSON, whose keys are strings, so other
+        # key types are refused like floats rather than coerced.
+        if any(not isinstance(key, str) for key in value):
+            raise TypeError("non-string keys are not allowed in sealed payloads")
+        return {"type": "dict", "value": {key: _typed(value[key]) for key in sorted(value)}}
     if isinstance(value, (list, tuple)):
         return {"type": "list", "value": [_typed(item) for item in value]}
     raise TypeError(f"unsupported sealed value: {type(value).__name__}")

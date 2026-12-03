@@ -17,20 +17,6 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 
 ## Open
 
-### BUG-009 — `canonical_json` is not injective over dict keys (`LATENT`)
-
-- **Where:** `forge/canonical.py`, `_typed`.
-- **Reproduction:** `canonical_json({1: "a", "1": "b"}) ==
-  canonical_json({"1": "b"})`. The value `"a"` is silently dropped from the
-  canonical form, so a seal over it does not cover it.
-- **Root cause:** keys are coerced with `str(k)`, and the comprehension
-  keeps the last colliding key.
-- **Severity:** latent. Payloads that come from JSON only have string keys;
-  no in-memory sealed payload with non-string keys has been found yet.
-- **Proposed fix:** reject non-`str` keys with `TypeError`, as floats
-  already are. Changing the encoding instead would change every existing
-  digest.
-
 ### BUG-010 — Recall and precision gates compare rounded floats (`OPEN`)
 
 - **Where:** `forge/recall.py` (`_score`, `below_floor`,
@@ -85,6 +71,7 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | `ca62707` | `tests/test_sealing.py` |
 | BUG-008 | `verify_sealed` crashed on 7 malformed shapes (non-object top level, manifest or chain entry; non-list chain; a float anywhere, which a JSON `0.5` produces) and returned an incomplete result for an unsupported canonicalize version; now every case is a complete `ok: False` verdict | `eee2797` | `tests/test_sealing.py` |
 | BUG-007 | `finding_set_digest` was written into the manifest but never verified, so tail truncation with an edited `reported_chain_length` passed; now checked against the chain's findings (a full-access attacker without keys can still recompute it, as documented) | `eb1b689` | `tests/test_sealing.py` |
+| BUG-009 | `canonical_json` coerced dict keys with `str()`, so `{1: a, "1": b}` encoded like `{"1": b}` and silently dropped `a`; non-string keys are now refused like floats. Instrumenting the full suite found no sealed payload with non-string keys, and encodings of string-keyed payloads are byte-identical | pending | `tests/test_sealing.py` |
 
 ## Surfaces checked without a finding
 
