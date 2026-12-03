@@ -113,3 +113,30 @@ def test_git_ref_mcp_errors_are_structured(tmp_path):
     assert result["error"]["code"] == "audit_ref_failed"
     assert "git ref not found" in result["error"]["message"]
 
+
+
+def test_export_ignore_cannot_hide_a_committed_file_from_audit_ref(tmp_path):
+    # git archive applied the tree's own .gitattributes: one line,
+    # `backdoor.py export-ignore`, removed a committed file from audit_ref
+    # and compare_refs without a trace in coverage.
+    repo = fixture_repo(tmp_path)
+    git(repo, "switch", "feature")
+    (repo / "backdoor.py").write_text("def run(v):\n    return eval(v)\n")
+    (repo / "main.py").write_text("import target\nimport new\nimport backdoor\n")
+    (repo / ".gitattributes").write_text("backdoor.py export-ignore\n")
+    commit(repo, "hide a module from git archive")
+    result = Runtime(induction=False).audit_ref(repo, "feature", tmp_path / "out")
+    assert any(finding["module_path"] == "backdoor.py" for finding in Runtime().get_findings(tmp_path / "out"))
+    comparison = Runtime(induction=False).compare_refs(repo, "base", "feature", tmp_path / "compare")
+    assert any(finding["module_path"] == "backdoor.py" for finding in comparison["new"])
+    assert result.findings >= 1
+
+
+def test_audit_ref_reads_committed_bytes_without_export_subst(tmp_path):
+    from forge.git_refs import archive_ref
+    repo = fixture_repo(tmp_path)
+    (repo / "version.py").write_text("VERSION = '$Format:%H$'\n")
+    (repo / ".gitattributes").write_text("version.py export-subst\n")
+    commit(repo, "export-subst marker")
+    archive_ref(repo, "HEAD", tmp_path / "tree")
+    assert (tmp_path / "tree" / "version.py").read_text() == "VERSION = '$Format:%H$'\n"

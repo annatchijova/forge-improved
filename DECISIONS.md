@@ -548,13 +548,22 @@ a recall miss or an unearned claim that FORGE audited the behavioral invariant.
 ## Git ref auditing
 
 `Runtime.audit_ref()` audits a branch, tag, or commit by resolving the ref with
-`git rev-parse --verify` and extracting its committed tree with `git archive`
-into an isolated temporary directory. It never performs checkout, reset, merge,
+`git rev-parse --verify` and extracting its committed tree, blob by blob with
+`git ls-tree` and `git cat-file --batch`, into an isolated temporary directory. It never performs checkout, reset, merge,
 index updates, or writes to the audited repository. The trace records both the
 requested ref and its resolved commit SHA before the audit is sealed.
 
-`git archive` reads exactly the committed tree. Untracked files and uncommitted
-working-tree changes are intentionally not included. This is correct for CI
+The extraction reads exactly the committed bytes. It used to be `git archive`,
+which is not exact: it applies the `export-ignore` and `export-subst`
+attributes of the tree's own `.gitattributes` and of `.git/info/attributes`.
+One line, `backdoor.py export-ignore`, hid a committed module with an `eval`
+and a credential from `audit_ref` and `compare_refs`, with nothing in coverage
+to show a file was missing (reproduced). Since the audited repository controls
+those attributes, an archive-based audit lets the subject choose what the
+auditor sees. Symlinks are recreated as links, and discovery skips those that
+resolve outside the tree; submodule entries carry no content and are skipped.
+Untracked files and uncommitted working-tree changes are intentionally not
+included. This is correct for CI
 and branch governance, where the audited unit is a committed ref, but it must
 not be confused with auditing the caller's local working directory.
 
