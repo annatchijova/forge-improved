@@ -135,3 +135,24 @@ def test_seal_results_rejects_manifest_tampered_after_audit(tmp_path):
     verification.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="source attestation"):
         Runtime().seal_results(verification, tmp_path / "tampered.sealed.json")
+
+
+def test_cronos_chain_verification_detects_a_removed_newest_entry(tmp_path):
+    # Deleting the newest chain entry broke no backward link, so verify()
+    # stayed True after a sealed decision was removed.
+    import sqlite3
+
+    from forge.cronos import TraceStore
+
+    (tmp_path / "main.py").write_text("def run(value):\n    return eval(value)\n")
+    database = tmp_path.parent / f"{tmp_path.name}-cronos-tail.sqlite3"
+    Runtime(cronos_db=database, induction=False).audit(tmp_path, tmp_path / "out")
+    store = TraceStore(str(database))
+    assert store.chain.verify() == (True, [])
+    connection = sqlite3.connect(database)
+    connection.execute("DELETE FROM trace_chain WHERE id = (SELECT MAX(id) FROM trace_chain)")
+    connection.commit()
+    connection.close()
+    ok, errors = TraceStore(str(database)).chain.verify()
+    assert ok is False
+    assert any("chain entry is missing" in error for error in errors)
