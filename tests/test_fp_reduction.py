@@ -278,3 +278,28 @@ def test_safe_yaml_loaders_are_recognized_and_unsafe_subclasses_are_not(tmp_path
     (tmp_path / "main.py").write_text("import y\n")
     result = security_audit(tmp_path, {"y.py", "main.py"})
     assert sorted(f.line for f in result.findings if f.family == "unsafe-deserialization") == [14, 15, 16]
+
+
+def test_assignment_applies_the_same_barriers_as_the_sink(tmp_path):
+    # FP-016: a sanitizer or mapping key inside an assigned value was
+    # ignored, so `p = CONFIG[user]; open(p)` was a finding while
+    # `open(CONFIG[user])` was clean. The container and raw cases stay.
+    (tmp_path / "m.py").write_text(
+        "import os\n"
+        "CONFIG = {'a': '/srv/a'}\n"
+        "def via_name(user):\n"
+        "    p = CONFIG[user]\n"
+        "    return open(p).read()\n"
+        "def normalized_via_name(user):\n"
+        "    p = '/srv/' + os.path.basename(user)\n"
+        "    return open(p).read()\n"
+        "def container(user):\n"
+        "    p = user.get('name')\n"
+        "    return open(p).read()\n"
+        "def raw(user):\n"
+        "    p = '/srv/' + user\n"
+        "    return open(p).read()\n"
+    )
+    (tmp_path / "main.py").write_text("import m\n")
+    result = security_audit(tmp_path, {"m.py", "main.py"})
+    assert sorted(f.line for f in result.findings if f.family == "path-traversal") == [11, 14]

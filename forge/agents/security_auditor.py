@@ -395,14 +395,12 @@ def _unsafe_param_origins(
                 break
             assignment_index += 1
             targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
-            if is_sanitizer(assignment.value):
-                origins: set[str] = set()
-            else:
-                origins = set().union(*(
-                    unsafe.get(name.id, set())
-                    for name in ast.walk(assignment.value)
-                    if isinstance(name, ast.Name)
-                ))
+            # The same barriers as at a sink: a sanitizer or a mapping key
+            # anywhere inside the value protects its subtree. Assignments used
+            # to honour a sanitizer only as the whole value, so
+            # `open(CONFIG[user])` was clean while `p = CONFIG[user]; open(p)`
+            # was a finding.
+            origins = _origins_reaching(assignment.value, unsafe, is_sanitizer)
             for target in targets:
                 for name in _assignment_target_names(target):
                     if origins:
