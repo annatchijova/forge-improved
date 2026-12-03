@@ -369,3 +369,28 @@ def seal(data):
     assert by_name["deterministic-core"].status == "APPLIED"
     assert by_name["deterministic-core"].evidence
     assert by_name["red-team-auditing"].status == "PROCESS_LEVEL"
+
+
+_IDENTITY_LEDGER = """\
+def read(self, filenames):
+    read_ok = []
+    for filename in filenames:
+        try:
+            with open(filename) as fp:
+                self._read(fp, filename)
+        except OSError:
+            continue
+        read_ok.append(filename)
+    return read_ok
+"""
+
+
+def test_honest_degradation_accepts_a_returned_ledger_of_succeeded_inputs(tmp_path):
+    # FP-012: configparser.read skips unreadable files but returns exactly
+    # the inputs it read; the dropped ones are the caller's set difference.
+    assert _skill_findings(_run(tmp_path, _IDENTITY_LEDGER), "honest-degradation") == []
+
+
+def test_honest_degradation_still_reports_a_ledger_mixed_with_derived_values(tmp_path):
+    mixed = _IDENTITY_LEDGER.replace("        read_ok.append(filename)\n", "        read_ok.append(filename)\n        read_ok.append(fp.name.upper())\n")
+    assert len(_skill_findings(_run(tmp_path, mixed), "honest-degradation")) == 1
