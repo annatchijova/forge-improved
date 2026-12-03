@@ -10,7 +10,10 @@ Each closed trace appends one entry whose SHA-256 hash incorporates:
   - the hash of the preceding entry
 
 Any retroactive modification of a trace — header field OR reasoning step —
-breaks every subsequent hash. The chain can be exported and verified
+breaks every subsequent hash. Removing the newest entries breaks no link, so
+verification also checks that every closed trace's recorded entry exists; an
+editor who removes both the trace rows and their entries is not detectable
+without an external anchor. The chain can be exported and verified
 independently of the running process.
 
 Design note — timestamp is sealed on purpose.
@@ -233,7 +236,33 @@ class TraceChain:
 
             expected_prev = stored_hash
 
+        errors.extend(self._missing_entries_for_sealed_traces(rows))
         return len(errors) == 0, errors
+
+    def _missing_entries_for_sealed_traces(self, rows: list[tuple]) -> list[str]:
+        """
+        Every closed trace records the hash of its chain entry; each must exist.
+
+        Deleting the newest chain entries breaks no backward link, so the
+        linkage check above passed after a sealed decision was removed
+        (reproduced). The traces table keeps an independent record of which
+        entries were sealed. This catches removal of entries alone; an editor
+        who also deletes the trace rows can still erase history, as with any
+        unkeyed chain.
+        """
+        try:
+            sealed = self._conn.execute(
+                "SELECT trace_id, entry_hash FROM traces WHERE entry_hash IS NOT NULL"
+            ).fetchall()
+        except Exception:
+            return []  # no traces table: chain verified on its own
+        present = {(row[2], row[8]) for row in rows}
+        return [
+            f"Trace {trace_id[:8]}…: sealed as {entry_hash[:16]}… but its chain "
+            f"entry is missing — the chain was truncated or the entry removed."
+            for trace_id, entry_hash in sealed
+            if (trace_id, entry_hash) not in present
+        ]
 
     def _recompute_steps_hash(self, trace_id: str) -> str:
         """

@@ -70,3 +70,27 @@ def test_loop_mcp_returns_structured_result(tmp_path):
                         output_dir=str(tmp_path / "mcp-loop"))
     assert result["ok"] is True
     assert result["status"] == "ABSTAIN_NO_PROPOSAL"
+
+
+def test_repository_tests_never_see_forge_signing_keys(tmp_path, monkeypatch):
+    # The test command is the caller's, but the code it runs is the audited
+    # repository's, and its output is copied into loop-report.json: a
+    # run_tests.py printing the keys put both in the report.
+    import sys
+
+    monkeypatch.setenv("FORGE_SEAL_HMAC_KEY", "LOOP-SEAL-KEY-MUST-NOT-LEAK")
+    monkeypatch.setenv("FORGE_ATTESTATION_KEY", "LOOP-ATTEST-KEY-MUST-NOT-LEAK")
+    monkeypatch.setenv("FORGE_TEST_ORDINARY_SETTING", "kept-for-tests")
+    repo = fixture_repo(tmp_path)
+    (repo / "run_tests.py").write_text(
+        "import os\n"
+        "print(os.environ.get('FORGE_SEAL_HMAC_KEY'), os.environ.get('FORGE_ATTESTATION_KEY'))\n"
+        "print(os.environ.get('FORGE_TEST_ORDINARY_SETTING'))\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "tests")
+    result = run_loop(repo, "main", tmp_path / "loop", proposal_provider="human",
+                      patches=[safe_patch()], test_command=[sys.executable, "run_tests.py"])
+    report = (tmp_path / "loop" / "loop-report.json").read_text()
+    assert "MUST-NOT-LEAK" not in report
+    assert "kept-for-tests" in result["iterations"][0]["tests"]["output"]

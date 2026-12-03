@@ -55,3 +55,26 @@ def test_a_symlink_inside_the_tree_is_still_analyzed(tmp_path):
     Runtime(induction=False).audit(repo, out)
     coverage = json.loads((out / "coverage-report.json").read_text())
     assert not coverage["skipped_reasons"].get("symlink_outside_repository")
+
+
+def test_application_packages_named_like_output_directories_are_audited(tmp_path):
+    # BUG-021: `target/` and `app/results/` excluded any path at any depth,
+    # so imported application packages were never analyzed and were
+    # reported as build output. Output directories that are not Python
+    # packages (a setuptools build/, node_modules) stay excluded.
+    repo = tmp_path / "repo"
+    for directory in ("target", "app/results", "build/lib/pkg", "node_modules/x"):
+        (repo / directory).mkdir(parents=True)
+    for package in ("target", "app", "app/results", "build/lib/pkg"):
+        (repo / package / "__init__.py").write_text("")
+    (repo / "target" / "payload.py").write_text("def run(v):\n    return eval(v)\n")
+    (repo / "app" / "results" / "handler.py").write_text("password = 'real-secret-value'\n")
+    (repo / "build" / "lib" / "pkg" / "m.py").write_text("eval('1')\n")
+    (repo / "node_modules" / "x" / "i.js").write_text("eval('1')\n")
+    (repo / "main.py").write_text("from target import payload\nfrom app.results import handler\n")
+    out = tmp_path / "out"
+    Runtime(induction=False).audit(repo, out)
+    flagged = {finding["module_path"] for finding in Runtime().get_findings(out)}
+    assert {"target/payload.py", "app/results/handler.py"} <= flagged
+    excluded = json.loads((out / "coverage-report.json").read_text())["skipped_reasons"]["excluded_by_policy"]
+    assert "build/lib/pkg/m.py" in excluded and "node_modules/x/i.js" in excluded

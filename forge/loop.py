@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import os
 import subprocess
 import tempfile
 import time
@@ -30,13 +31,22 @@ def _transition(trace: list[dict[str, Any]], state: str, **payload: Any) -> None
     trace.append({"sequence": len(trace), "state": state, "timestamp": time.time(), **payload})
 
 
+# FORGE's own signing secrets. The test command is the caller's, but the
+# code it runs is the audited repository's, and its output is copied into
+# loop-report.json: a run_tests.py that printed these variables put both keys
+# in the report (reproduced). No repository test needs them; everything else
+# in the environment is kept, since tests may need their own configuration.
+_FORGE_SECRET_ENVIRONMENT = ("FORGE_SEAL_HMAC_KEY", "FORGE_ATTESTATION_KEY")
+
+
 def _test(worktree: Path, command: Sequence[str] | None, timeout: int) -> dict[str, Any]:
     if not command:
         return {"status": "NOT_REQUESTED", "passed": None, "command": []}
+    environment = {name: value for name, value in os.environ.items() if name not in _FORGE_SECRET_ENVIRONMENT}
     try:
         result = subprocess.run(list(command), cwd=worktree, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                timeout=timeout, check=False)
+                                timeout=timeout, check=False, env=environment)
         return {"status": "PASSED" if result.returncode == 0 else "FAILED",
                 "passed": result.returncode == 0, "returncode": result.returncode,
                 "command": list(command), "output": result.stdout[-12000:]}
