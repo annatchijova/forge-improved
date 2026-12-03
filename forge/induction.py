@@ -329,6 +329,9 @@ def _invoke_worker(root: str, module_path: str, function_name: str, target_line:
         root_path = Path(root)
         with tempfile.TemporaryDirectory(prefix="forge-induction-") as sandbox:
             os.chdir(sandbox)
+            # Importing the target must not write __pycache__ into the
+            # audited tree: the audit path promises to be read-only.
+            sys.dont_write_bytecode = True
             _apply_worker_limits()
             _apply_worker_sandbox(Path(sandbox))
             qualified_name = _module_name(root_path, module_path)

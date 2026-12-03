@@ -134,3 +134,10 @@ def test_induction_blocks_removal_through_a_symlinked_parent_directory(tmp_path)
     result = induce_hypothesis(tmp_path, "target.py", 6, "The parser call has no nearby exception handling")
     assert result.status == "UNDETERMINED", result
     assert (outside / "victim.txt").read_text() == "keep"
+
+
+def test_induction_does_not_write_bytecode_into_the_audited_tree(tmp_path):
+    (tmp_path / "target.py").write_text("import json\ndef load(raw):\n    return json.loads(raw)\n")
+    induce_hypothesis(tmp_path, "target.py", 3, "The parser call has no nearby exception handling")
+    assert not list(tmp_path.rglob("*.pyc"))
+    assert not (tmp_path / "__pycache__").exists()
