@@ -147,7 +147,10 @@ def verify_sealed(data: dict[str, Any]) -> dict[str, Any]:
         elif source_mode == "PERSISTENT":
             if attestation_mode() != "PERSISTENT":
                 attestation_status = "KEY_UNAVAILABLE"
-            elif verify_manifest_attestation(data):
+            # The attestation is computed before the authentication tag is
+            # added (the tag covers the attestation, not the reverse), so it
+            # must be checked over the artifact without that tag.
+            elif verify_manifest_attestation(_authentication_payload(data)):
                 attestation_ok = True
                 attestation_status = "VERIFIED"
             else:
