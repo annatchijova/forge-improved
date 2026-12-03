@@ -1128,6 +1128,23 @@ Two consequences of confinement changed the worker's shape:
 `tempfile` is pointed at the worker's directory, so targets that use
 scratch files run instead of being refused.
 
+**Reads are confined and the environment is scrubbed.** Landlock first
+confined only writes, on the reasoning that the target must import its own
+modules. That left an exfiltration path: induction copies the target's
+exception message into sealed evidence, and a hostile target raised
+`os.environ["FORGE_SEAL_HMAC_KEY"]` and `FORGE_ATTESTATION_KEY` there, which
+would let anyone holding the report forge seals; it could do the same with
+any host file (both reproduced). The worker now keeps only a short allowlist
+of environment variables (`PATH`, locale, `TZ`), and reads are confined to
+the audited tree, the Python installation and site packages, the FORGE
+package, shared libraries and three device files. Scrubbing `os.environ`
+alone would not suffice: `/proc/self/environ` keeps the environment the
+process started with, and `/proc/<parent>/environ` is readable as well, so
+`/proc` is not readable at all. A target that needs a file outside these
+roots is refused, and under confinement that is `UNDETERMINED`. Without
+Landlock (see BUG-011) the environment is still scrubbed, but
+`/proc/self/environ` and host files remain readable.
+
 ### What is still not enforced
 
 - **Metadata changes are closed by seccomp, at a cost.** Landlock does not

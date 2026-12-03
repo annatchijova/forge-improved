@@ -330,6 +330,56 @@ def _install_subprocess_probe() -> list[tuple[tuple[Any, ...], dict[str, Any]]]:
     return calls
 
 
+# Variables the worker keeps. Everything else is removed before the target
+# is imported: the spawned worker inherits the auditor's environment, and a
+# hostile target raised os.environ["FORGE_SEAL_HMAC_KEY"] and
+# FORGE_ATTESTATION_KEY into its exception message, which induction copies
+# into sealed evidence (reproduced). Other tokens (GITHUB_TOKEN, API keys)
+# were exposed the same way.
+_WORKER_ENVIRONMENT = ("PATH", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TZ", "PYTHONHASHSEED", "PYTHONIOENCODING")
+
+
+def _scrub_worker_environment(sandbox: str) -> None:
+    kept = {name: os.environ[name] for name in _WORKER_ENVIRONMENT if name in os.environ}
+    os.environ.clear()
+    os.environ.update(kept)
+    os.environ["TMPDIR"] = sandbox
+    os.environ["HOME"] = sandbox
+
+
+def _worker_readable_roots(root: Path) -> tuple[Path, ...]:
+    """What the worker may read once confined, and nothing else.
+
+    Reading stayed unrestricted under Landlock, so a target could read a
+    host file and raise its content into evidence (reproduced). Scrubbing
+    os.environ alone is not enough either: /proc/self/environ keeps the
+    environment the process started with, and /proc/<parent>/environ is
+    readable too. /proc is therefore not readable at all. Allowed: the
+    audited tree, the Python installation and site packages, the FORGE
+    package, shared libraries and the few device files Python uses.
+    """
+    import site
+    import sysconfig
+
+    roots: list[Path] = [root, Path(__file__).resolve().parent]
+    paths = sysconfig.get_paths()
+    for key in ("stdlib", "platstdlib", "purelib", "platlib"):
+        if key in paths:
+            roots.append(Path(paths[key]))
+    try:
+        roots.extend(Path(item) for item in site.getsitepackages())
+    except AttributeError:
+        pass
+    user_site = getattr(site, "getusersitepackages", lambda: None)()
+    if user_site:
+        roots.append(Path(user_site))
+    roots.extend(Path(item) for item in ("/lib", "/lib64", "/usr/lib", "/usr/lib64", "/usr/local/lib", "/etc/ld.so.cache", "/dev/null", "/dev/urandom", "/dev/zero"))
+    unique: dict[str, Path] = {}
+    for item in roots:
+        unique.setdefault(str(item), item)
+    return tuple(unique.values())
+
+
 def _invoke_worker(root: str, module_path: str, function_name: str, target_line: int, family: str, float_plan: dict[str, Any] | None, sql_name: str | None, queue: Any, sandbox: str) -> None:
     # The parent creates and removes the sandbox directory. A confined child
     # cannot remove an entry of its parent directory, and cleanup failing in
@@ -341,10 +391,10 @@ def _invoke_worker(root: str, module_path: str, function_name: str, target_line:
         # Importing the target must not write __pycache__ into the
         # audited tree: the audit path promises to be read-only.
         sys.dont_write_bytecode = True
-        os.environ["TMPDIR"] = sandbox
+        _scrub_worker_environment(sandbox)
         tempfile.tempdir = sandbox
         _apply_worker_limits()
-        landlock = apply_landlock(Path(sandbox))
+        landlock = apply_landlock(Path(sandbox), _worker_readable_roots(root_path))
         # Landlock does not mediate chmod/chown/utime/xattrs; seccomp does.
         metadata = apply_metadata_filter()
         kernel_confined = landlock.enforced or metadata.enforced

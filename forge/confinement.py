@@ -48,6 +48,8 @@ _PR_SET_NO_NEW_PRIVS = 38
 
 _FS_EXECUTE = 1 << 0
 _FS_WRITE_FILE = 1 << 1
+_FS_READ_FILE = 1 << 2
+_FS_READ_DIR = 1 << 3
 _FS_REMOVE_DIR = 1 << 4
 _FS_REMOVE_FILE = 1 << 5
 _FS_MAKE_CHAR = 1 << 6
@@ -108,13 +110,19 @@ def landlock_abi() -> int:
     return value if value > 0 else 0
 
 
-def apply_landlock(writable_root: Path) -> ConfinementResult:
-    """Irreversibly confine the calling process; see the module docstring."""
+def apply_landlock(writable_root: Path, readable_roots: tuple[Path, ...] | None = None) -> ConfinementResult:
+    """Irreversibly confine the calling process; see the module docstring.
+
+    With ``readable_roots``, reading is confined too: only beneath those
+    paths (and the writable root). Without it reads stay unrestricted.
+    """
     abi = landlock_abi()
     if abi <= 0:
         return ConfinementResult(False, 0, "Landlock is unavailable on this host")
     libc = _libc()
     handled_fs = _FS_EXECUTE | _FS_WRITE_V1
+    if readable_roots is not None:
+        handled_fs |= _FS_READ_FILE | _FS_READ_DIR
     if abi >= 2:
         handled_fs |= _FS_REFER
     if abi >= 3:
@@ -137,6 +145,19 @@ def apply_landlock(writable_root: Path) -> ConfinementResult:
                 return ConfinementResult(False, abi, f"landlock_add_rule failed: {os.strerror(ctypes.get_errno())}")
         finally:
             os.close(root_fd)
+        for readable in readable_roots or ():
+            try:
+                readable_fd = os.open(str(readable), os.O_PATH | os.O_CLOEXEC)
+            except OSError:
+                continue  # an absent path needs no rule
+            try:
+                # A rule on a file may only carry file rights.
+                rights = _FS_READ_FILE | (_FS_READ_DIR if os.path.isdir(readable) else 0)
+                rule = _PathBeneathAttr(rights, readable_fd)
+                if libc.syscall(_SYS_LANDLOCK_ADD_RULE, ctypes.c_int(ruleset_fd), ctypes.c_int(_LANDLOCK_RULE_PATH_BENEATH), ctypes.byref(rule), ctypes.c_uint32(0)) != 0:
+                    return ConfinementResult(False, abi, f"landlock_add_rule failed for {readable}: {os.strerror(ctypes.get_errno())}")
+            finally:
+                os.close(readable_fd)
         if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             return ConfinementResult(False, abi, f"PR_SET_NO_NEW_PRIVS failed: {os.strerror(ctypes.get_errno())}")
         if libc.syscall(_SYS_LANDLOCK_RESTRICT_SELF, ctypes.c_int(ruleset_fd), ctypes.c_uint32(0)) != 0:
