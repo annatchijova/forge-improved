@@ -871,3 +871,27 @@ def test_a_constructed_bound_parameter_is_still_not_an_injection():
     # argument-zero restriction was added to remove.
     source = 'err := db.QueryRow("SELECT count(*) FROM e WHERE ts > $1", fmt.Sprintf("%s", since)).Scan(&n)\n'
     assert not families(GO, source)
+
+
+def test_js_child_process_is_seen_through_every_import_form():
+    # BUG-025: a line was skipped when it merely contained the text
+    # "require" or "import" (so `exec(required)` was invisible), module
+    # aliases (`cp.exec`), chained `require(...).exec` and the `node:`
+    # specifier were not bound at all.
+    source = (
+        "const { exec } = require('child_process');\n"
+        "const cp = require('child_process');\n"
+        "import * as proc from 'node:child_process';\n"
+        "import { execSync as run } from 'child_process';\n"
+        "exec('cat ' + importantFile);\n"
+        "exec(required);\n"
+        "cp.exec(`ls ${importantFile}`);\n"
+        "require('child_process').exec(required);\n"
+        "require('node:child_process').spawn(required);\n"
+        "proc.execFile(required);\n"
+        "run(required);\n"
+        "db.exec(required);\n"
+        "something.cp.exec(required);\n"
+    )
+    lines = sorted(line for family, line in families(JS, source) if family == "subprocess")
+    assert lines == [5, 6, 7, 8, 9, 10, 11]

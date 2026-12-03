@@ -31,25 +31,45 @@ _JSON_PARSE = re.compile(r"\bJSON\.parse\s*\(")
 _SQL_EXEC = re.compile(r"\.(?:query|execute)\s*\(")
 _SQL_CONSTRUCTED = re.compile(r"\$\{|['\"`]\s*\+|\+\s*['\"`]")
 
-# ``child_process`` reached through a destructured or default import. The
-# module name lives inside a string literal, so these run against raw source
-# only after the masked view has confirmed the line is real import syntax.
+# ``child_process`` reached through an import. The module name lives inside a
+# string literal, so these run against raw source only after the masked view
+# has confirmed the line is real code. ``node:`` is the modern specifier.
+_CHILD_PROCESS = r"['\"](?:node:)?child_process['\"]"
 _REQUIRE_DESTRUCTURED = re.compile(
-    r"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*['\"]child_process['\"]\s*\)"
+    r"(?:const|let|var)\s*\{([^}]*)\}\s*=\s*require\(\s*" + _CHILD_PROCESS + r"\s*\)"
 )
 _IMPORT_DESTRUCTURED = re.compile(
-    r"import\s*\{([^}]*)\}\s*from\s*['\"]child_process['\"]"
+    r"import\s*\{([^}]*)\}\s*from\s*" + _CHILD_PROCESS
+)
+_REQUIRE_MODULE = re.compile(
+    r"(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*require\(\s*" + _CHILD_PROCESS + r"\s*\)\s*(?:;|$)"
+)
+_IMPORT_MODULE = re.compile(
+    r"import\s+(?:\*\s+as\s+)?([A-Za-z_$][\w$]*)\s+from\s*" + _CHILD_PROCESS
 )
 _EXEC_NAMES = ("exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork")
+_REQUIRE_CHAINED = re.compile(
+    r"require\(\s*" + _CHILD_PROCESS + r"\s*\)\s*\.\s*(" + "|".join(_EXEC_NAMES) + r")\s*\("
+)
 
 
 def _credentials(context: ScanContext) -> list[LexicalFinding]:
     return credential_findings(context, "JavaScript/TypeScript")
 
 
-def _child_process_aliases(context: ScanContext) -> set[str]:
-    """Names bound to ``child_process`` execution functions by an import."""
-    aliases: set[str] = set()
+def _child_process_bindings(context: ScanContext) -> tuple[set[str], set[str], set[int]]:
+    """Function aliases, module aliases and the import lines that bind them.
+
+    Only the import declarations themselves are excluded from sink matching.
+    Skipping every line that merely contained the text ``require`` or
+    ``import`` hid ``exec("cat " + importantFile)`` and ``exec(required)``
+    (reproduced). Default and namespace imports (``const cp = require(...)``,
+    ``import * as cp from ...``) bind a module alias whose ``cp.exec(...)``
+    calls were not seen at all.
+    """
+    functions: set[str] = set()
+    modules: set[str] = set()
+    import_lines: set[int] = set()
     for number, masked in enumerate(context.masked, 1):
         if "require" not in masked and "import" not in masked:
             continue
@@ -58,36 +78,55 @@ def _child_process_aliases(context: ScanContext) -> set[str]:
             match = pattern.search(raw)
             if not match:
                 continue
+            import_lines.add(number)
             for entry in match.group(1).split(","):
                 original, _, alias = entry.partition(":")
-                bound = (alias or original).strip()
+                original, _, renamed = original.partition(" as ")
+                bound = (alias or renamed or original).strip()
                 if original.strip() in _EXEC_NAMES and bound:
-                    aliases.add(bound)
-    return aliases
+                    functions.add(bound)
+        for pattern in (_REQUIRE_MODULE, _IMPORT_MODULE):
+            match = pattern.search(raw)
+            if match:
+                import_lines.add(number)
+                modules.add(match.group(1))
+    return functions, modules, import_lines
 
 
 def _destructured_subprocess(context: ScanContext) -> list[LexicalFinding]:
-    """Execution calls made through a destructured ``child_process`` import.
+    """Execution calls made through any ``child_process`` import form.
 
     Requiring the ``child_process.`` prefix alone would miss the idiomatic
     ``const { exec } = require("child_process")`` form, while flagging a bare
     ``exec(`` would report every unrelated ``db.exec(...)``. Binding the name to
-    its import keeps both errors out.
+    its import keeps both errors out; the same binding covers a module alias
+    (``cp.exec(...)``) and a chained ``require("child_process").exec(...)``.
     """
-    aliases = _child_process_aliases(context)
-    if not aliases:
-        return []
-    pattern = re.compile(r"(?<![\w.])(" + "|".join(sorted(map(re.escape, aliases))) + r")\s*\(")
+    functions, modules, import_lines = _child_process_bindings(context)
+    patterns: list[tuple[re.Pattern[str], str]] = []
+    if functions:
+        patterns.append((re.compile(r"(?<![\w.$])(" + "|".join(sorted(map(re.escape, functions))) + r")\s*\("), "{} imported from child_process executes a command boundary"))
+    if modules:
+        patterns.append((re.compile(r"(?<![\w.$])((?:" + "|".join(sorted(map(re.escape, modules))) + r")\s*\.\s*(?:" + "|".join(_EXEC_NAMES) + r"))\s*\("), "{} on a child_process module alias executes a command boundary"))
     findings: list[LexicalFinding] = []
     for number, masked in enumerate(context.masked, 1):
-        if "require" in masked or "import" in masked:
+        if "require(" in masked:
+            chained = _REQUIRE_CHAINED.search(context.raw_line(number))
+            if chained:
+                findings.append(LexicalFinding(
+                    "subprocess", context.path, number,
+                    f"require(\"child_process\").{chained.group(1)} executes a command boundary",
+                    column=chained.start() + 1, language="JavaScript/TypeScript",
+                ))
+        if number in import_lines:
             continue
-        for match in pattern.finditer(masked):
-            findings.append(LexicalFinding(
-                "subprocess", context.path, number,
-                f"{match.group(1)} imported from child_process executes a command boundary",
-                column=match.start() + 1, language="JavaScript/TypeScript",
-            ))
+        for pattern, template in patterns:
+            for match in pattern.finditer(masked):
+                findings.append(LexicalFinding(
+                    "subprocess", context.path, number,
+                    template.format(re.sub(r"\s+", "", match.group(1))),
+                    column=match.start() + 1, language="JavaScript/TypeScript",
+                ))
     return findings
 
 
