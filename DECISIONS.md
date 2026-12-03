@@ -201,11 +201,16 @@ path cannot inflate a variant's coverage claim.
 
 Induction supports parser, eval/exec, subprocess, float-threshold and SQL
 injection harnesses
-inside a spawned, resource-limited worker. The worker blocks network, actual
-process creation and writes outside its temporary directory before importing
-target code. This is defense in depth, **not** a kernel-grade sandbox, and a
-confirmation means only the stated harness behavior reproduced. Unsupported
-or incompatible shapes remain `UNDETERMINED`.
+inside a spawned, resource-limited worker. On Linux hosts with Landlock the
+worker is confined by the kernel before importing target code: writes,
+creation, removal and renaming only beneath its temporary directory, no
+execution of any file, no TCP bind or connect, and no signals to outside
+processes. An in-process guard of replaced `os`/`subprocess`/`socket` names
+remains as a second layer, and is the only layer where Landlock is missing;
+that layer alone is **not** a security boundary (see "Kernel confinement for
+the induction worker" below). A confirmation means only the stated harness
+behavior reproduced. Unsupported or incompatible shapes remain
+`UNDETERMINED`.
 
 JavaScript/TypeScript remains a bounded lexical scan. Coverage reports
 language-level analyzed/abstained counts so this limitation is visible rather
@@ -1072,3 +1077,66 @@ Argument spans are offsets rather than substrings, because masking preserves
 geometry: the same slice indexes the same argument in the masked and raw views,
 which is how one rule checks structure in one and a literal's value in the
 other.
+
+## Kernel confinement for the induction worker
+
+Induction imports and runs code from the repository under audit, so the
+worker is the one place where FORGE executes the subject. Its guard used to
+be in-process only: it replaced names such as `os.unlink`, `builtins.open`,
+`subprocess.run` and `socket.socket` before importing the target. Auditing
+that guard with hostile target code refuted the claim that it "blocks writes
+outside its temporary directory":
+
+- `import posix; posix.unlink(path)`, `_io.open(path, "w")`,
+  `posix.system(cmd)`, `_socket.socket()` and `os.fork()` reach the
+  untouched originals in one line;
+- every function taking `dir_fd`, `src_dir_fd` or `dst_dir_fd` was checked
+  against the current directory instead of the descriptor's directory, so a
+  read-only descriptor of an outside directory addressed writes there;
+- `chmod`, `utime` and `fchmod` given a descriptor were never checked.
+
+All of these were reproduced against a real outside directory before the
+change. Patching each name is not a fix: the class is "enforcement in the
+Python namespace", and the boundary has to be below it.
+
+The worker therefore applies a Landlock ruleset to itself
+(`forge/confinement.py`, stdlib `ctypes`, no privileges). It handles every
+filesystem write right and allows them only beneath the worker's temporary
+directory, handles execution and allows it nowhere, denies TCP bind and
+connect (ABI >= 4) and scopes signals and abstract UNIX sockets to the
+worker's own domain (ABI >= 6). Reading is not restricted, because the
+target must import its own modules.
+
+Two consequences of confinement changed the worker's shape:
+
+- **The parent owns the temporary directory.** A confined worker cannot
+  remove an entry of `/tmp`. Cleanup in the worker had already proved
+  harmful: on Python 3.13, `TemporaryDirectory` cleanup raised its own
+  `PermissionError` when the guard refused to unlink an in-sandbox symlink,
+  and that exception replaced the target's real one (an `UNDETERMINED`
+  sandbox block reported as `ERROR_PATH_REACHABLE`). The parent now creates
+  the directory, passes it in, and removes it after the worker exits, so
+  cleanup can never rewrite the worker's result.
+- **A permission denial under confinement is never evidence.** Landlock
+  reports `EACCES` as an ordinary `PermissionError`, indistinguishable from
+  one the target raises on its own. When the worker was kernel-confined, a
+  `PermissionError` outcome is `UNDETERMINED`, never `CONFIRMED BY
+  INDUCTION` or `ERROR_PATH_REACHABLE`. This can hide a real defect whose
+  failure is itself a permission error; that loss is accepted, because the
+  alternative is promoting the sandbox's own refusal into a finding.
+
+`tempfile` is pointed at the worker's directory, so targets that use
+scratch files run instead of being refused.
+
+### What is still not enforced
+
+- **Metadata changes.** Landlock does not cover `chmod`, `chown` or `utime`;
+  a target can still change the mode or times of an outside file it can open
+  for reading. The in-process guard catches the path forms of these calls,
+  not `os.fchmod` on a descriptor or the `posix` originals.
+- **UDP and pathname UNIX sockets** are not covered by Landlock's network
+  rules.
+- **Hosts without Landlock** (non-Linux, older kernels, or Landlock disabled)
+  fall back to the in-process guard alone, which is not a boundary against
+  hostile code. Whether a given induction run was kernel-confined is not yet
+  recorded in the induction result; that is tracked in `BUGS_PENDING.md`.

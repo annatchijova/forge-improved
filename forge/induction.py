@@ -29,6 +29,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from forge.confinement import apply_landlock
+
 
 _NAMED_BOUNDARY_ERRORS = {"JSONDecodeError", "ValueError", "YAMLError", "TomlDecodeError", "ForgeArtifactError"}
 INDUCTION_TIMEOUT_SECONDS = 1.0
@@ -137,7 +139,11 @@ def _apply_worker_sandbox(sandbox: Path) -> None:
     side effects. This guard is installed before importing target code. It is
     intentionally deny-by-default for execution/network and permits writes
     only to the child-owned temporary directory used for synthetic fixtures.
-    It is defense in depth, not a claim of a kernel security boundary.
+    It replaces names, so code that reaches ``posix``, ``_io`` or ``_socket``
+    directly, or addresses files through ``dir_fd``, is not stopped here; the
+    boundary against such code is the kernel confinement applied first
+    (``forge.confinement``). Where that is unavailable, this layer alone is
+    not a security boundary.
     """
     root = sandbox.resolve()
     original_open, original_io_open, original_os_open = builtins.open, io.open, os.open
@@ -324,83 +330,89 @@ def _install_subprocess_probe() -> list[tuple[tuple[Any, ...], dict[str, Any]]]:
     return calls
 
 
-def _invoke_worker(root: str, module_path: str, function_name: str, target_line: int, family: str, float_plan: dict[str, Any] | None, sql_name: str | None, queue: Any) -> None:
+def _invoke_worker(root: str, module_path: str, function_name: str, target_line: int, family: str, float_plan: dict[str, Any] | None, sql_name: str | None, queue: Any, sandbox: str) -> None:
+    # The parent creates and removes the sandbox directory. A confined child
+    # cannot remove an entry of its parent directory, and cleanup failing in
+    # the child used to replace the target's real exception with its own.
+    kernel_confined = False
     try:
         root_path = Path(root)
-        with tempfile.TemporaryDirectory(prefix="forge-induction-") as sandbox:
-            os.chdir(sandbox)
-            # Importing the target must not write __pycache__ into the
-            # audited tree: the audit path promises to be read-only.
-            sys.dont_write_bytecode = True
-            _apply_worker_limits()
-            _apply_worker_sandbox(Path(sandbox))
-            qualified_name = _module_name(root_path, module_path)
-            if qualified_name:
-                sys.path.insert(0, str(root_path))
-                try:
-                    module = importlib.import_module(qualified_name)
-                except BaseException as exc:
-                    queue.put(("import-error", type(exc).__name__, str(exc)[:240]))
-                    return
-            else:
-                module_name = f"forge_induction_{abs(hash(module_path))}"
-                spec = importlib.util.spec_from_file_location(module_name, root_path / module_path)
-                if spec is None or spec.loader is None:
-                    queue.put(("import-error", "ModuleSpecError", "module spec unavailable"))
-                    return
-                module = importlib.util.module_from_spec(spec)
-                try:
-                    spec.loader.exec_module(module)
-                except BaseException as exc:
-                    queue.put(("import-error", type(exc).__name__, str(exc)[:240]))
-                    return
-            function = getattr(module, function_name)
-            subprocess_calls = _install_subprocess_probe() if family == "subprocess" else []
-            sql_probe = _SqlProbe() if family == "sql-injection" else None
-            if sql_probe is not None and sql_name:
-                setattr(module, sql_name, sql_probe)
-            signature = inspect.signature(function)
-            args: list[Any] = []
-            for parameter in signature.parameters.values():
-                if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
-                    continue
-                if parameter.kind is parameter.KEYWORD_ONLY and parameter.default is not parameter.empty:
-                    continue
-                if parameter.default is not parameter.empty and parameter.kind is not parameter.KEYWORD_ONLY:
-                    continue
-                value = _synthetic_value(parameter.name, parameter.annotation)
-                if family == "eval/exec" and isinstance(value, str):
-                    value = _EVAL_SENTINEL_PAYLOAD
-                if family == "subprocess" and isinstance(value, str):
-                    value = _SUBPROCESS_PROBE_PAYLOAD
-                args.append(value)
-            if family == "float-threshold":
-                if float_plan is None:
-                    queue.put(("float-probe-unavailable",))
-                    return
-                parameters = [parameter for parameter in signature.parameters.values() if parameter.kind not in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD) and parameter.default is parameter.empty]
-                index = next((index for index, parameter in enumerate(parameters) if parameter.name == float_plan["parameter"]), None)
-                if index is None or index >= len(args):
-                    queue.put(("float-probe-unavailable",))
-                    return
-                outcomes = []
-                for probe in float_plan["probes"]:
-                    attempt = list(args)
-                    attempt[index] = probe
-                    outcomes.append(bool(function(*attempt)))
-                queue.put(("float-probe", tuple(outcomes)))
+        os.chdir(sandbox)
+        # Importing the target must not write __pycache__ into the
+        # audited tree: the audit path promises to be read-only.
+        sys.dont_write_bytecode = True
+        os.environ["TMPDIR"] = sandbox
+        tempfile.tempdir = sandbox
+        _apply_worker_limits()
+        kernel_confined = apply_landlock(Path(sandbox)).enforced
+        _apply_worker_sandbox(Path(sandbox))
+        qualified_name = _module_name(root_path, module_path)
+        if qualified_name:
+            sys.path.insert(0, str(root_path))
+            try:
+                module = importlib.import_module(qualified_name)
+            except BaseException as exc:
+                queue.put(("import-error", type(exc).__name__, str(exc)[:240]))
                 return
-            result = function(*args)
-            if family == "eval/exec":
-                queue.put(("eval-sentinel", (Path(_EVAL_SENTINEL_NAME)).is_file()))
+        else:
+            module_name = f"forge_induction_{abs(hash(module_path))}"
+            spec = importlib.util.spec_from_file_location(module_name, root_path / module_path)
+            if spec is None or spec.loader is None:
+                queue.put(("import-error", "ModuleSpecError", "module spec unavailable"))
                 return
-            if family == "subprocess":
-                queue.put(("subprocess-probe", bool(subprocess_calls)))
+            module = importlib.util.module_from_spec(spec)
+            try:
+                spec.loader.exec_module(module)
+            except BaseException as exc:
+                queue.put(("import-error", type(exc).__name__, str(exc)[:240]))
                 return
-            if family == "sql-injection":
-                queue.put(("sql-probe", bool(sql_probe and sql_probe.calls)))
+        function = getattr(module, function_name)
+        subprocess_calls = _install_subprocess_probe() if family == "subprocess" else []
+        sql_probe = _SqlProbe() if family == "sql-injection" else None
+        if sql_probe is not None and sql_name:
+            setattr(module, sql_name, sql_probe)
+        signature = inspect.signature(function)
+        args: list[Any] = []
+        for parameter in signature.parameters.values():
+            if parameter.kind in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD):
+                continue
+            if parameter.kind is parameter.KEYWORD_ONLY and parameter.default is not parameter.empty:
+                continue
+            if parameter.default is not parameter.empty and parameter.kind is not parameter.KEYWORD_ONLY:
+                continue
+            value = _synthetic_value(parameter.name, parameter.annotation)
+            if family == "eval/exec" and isinstance(value, str):
+                value = _EVAL_SENTINEL_PAYLOAD
+            if family == "subprocess" and isinstance(value, str):
+                value = _SUBPROCESS_PROBE_PAYLOAD
+            args.append(value)
+        if family == "float-threshold":
+            if float_plan is None:
+                queue.put(("float-probe-unavailable",))
                 return
-            queue.put(("returned", type(result).__name__))
+            parameters = [parameter for parameter in signature.parameters.values() if parameter.kind not in (parameter.VAR_POSITIONAL, parameter.VAR_KEYWORD) and parameter.default is parameter.empty]
+            index = next((index for index, parameter in enumerate(parameters) if parameter.name == float_plan["parameter"]), None)
+            if index is None or index >= len(args):
+                queue.put(("float-probe-unavailable",))
+                return
+            outcomes = []
+            for probe in float_plan["probes"]:
+                attempt = list(args)
+                attempt[index] = probe
+                outcomes.append(bool(function(*attempt)))
+            queue.put(("float-probe", tuple(outcomes)))
+            return
+        result = function(*args)
+        if family == "eval/exec":
+            queue.put(("eval-sentinel", (Path(_EVAL_SENTINEL_NAME)).is_file()))
+            return
+        if family == "subprocess":
+            queue.put(("subprocess-probe", bool(subprocess_calls)))
+            return
+        if family == "sql-injection":
+            queue.put(("sql-probe", bool(sql_probe and sql_probe.calls)))
+            return
+        queue.put(("returned", type(result).__name__))
     except BaseException as exc:  # child boundary: never leak target exceptions to the audit process
         target_file = str((Path(root) / module_path).resolve())
         frames = traceback.extract_tb(exc.__traceback__)
@@ -417,7 +429,7 @@ def _invoke_worker(root: str, module_path: str, function_name: str, target_line:
                 target_frames.append(frame)
         at_hypothesized_call = any(frame.lineno == target_line for frame in target_frames)
         frame_detail = ", ".join(f"{frame.filename}:{frame.lineno}" for frame in target_frames[-3:])
-        queue.put(("exception", type(exc).__name__, str(exc)[:240], at_hypothesized_call, frame_detail))
+        queue.put(("exception", type(exc).__name__, str(exc)[:240], at_hypothesized_call, frame_detail, kernel_confined and isinstance(exc, PermissionError)))
 
 
 def induce_hypothesis(root: str | Path, module_path: str, line: int, description: str) -> InductionResult:
@@ -468,17 +480,18 @@ def induce_hypothesis(root: str | Path, module_path: str, line: int, description
     sql_name = _sql_probe_name(tree, line) if family == "sql-injection" else None
     if family == "sql-injection" and sql_name is None:
         return InductionResult("UNDETERMINED", family, "No supported in-memory SQL receiver was found.", f"{module_path}:{line}")
-    process = context.Process(target=_invoke_worker, args=(str(root_path), module_path, function_name, line, family, float_plan, sql_name, queue))
-    process.start()
-    process.join(INDUCTION_TIMEOUT_SECONDS)
-    if process.is_alive():
-        process.terminate()
-        process.join(0.5)
-        return InductionResult("UNDETERMINED", family, f"Induction timed out after {INDUCTION_TIMEOUT_SECONDS}s; child process was terminated.", f"{module_path}:{line}")
-    try:
-        result = queue.get(timeout=0.2)
-    except Empty:
-        return InductionResult("UNDETERMINED", family, f"Child exited without a result (exitcode={process.exitcode}).", f"{module_path}:{line}")
+    with tempfile.TemporaryDirectory(prefix="forge-induction-", ignore_cleanup_errors=True) as sandbox:
+        process = context.Process(target=_invoke_worker, args=(str(root_path), module_path, function_name, line, family, float_plan, sql_name, queue, sandbox))
+        process.start()
+        process.join(INDUCTION_TIMEOUT_SECONDS)
+        if process.is_alive():
+            process.terminate()
+            process.join(0.5)
+            return InductionResult("UNDETERMINED", family, f"Induction timed out after {INDUCTION_TIMEOUT_SECONDS}s; child process was terminated.", f"{module_path}:{line}")
+        try:
+            result = queue.get(timeout=0.2)
+        except Empty:
+            return InductionResult("UNDETERMINED", family, f"Child exited without a result (exitcode={process.exitcode}).", f"{module_path}:{line}")
     if result[0] == "import-error":
         return InductionResult("UNDETERMINED", family, f"Target module could not be loaded in its package context: {result[1]}: {result[2]}", f"{module_path}:{line}")
     if result[0] == "eval-sentinel":
@@ -513,6 +526,10 @@ def induce_hypothesis(root: str | Path, module_path: str, line: int, description
             evidence += f" [target frames: {frame_detail}]"
         if error_name == "PermissionError" and "FORGE induction sandbox" in detail:
             return InductionResult("UNDETERMINED", family, "Induction was blocked by the sandbox policy rather than the target's own boundary.", evidence)
+        if len(result) > 5 and result[5]:
+            # Under kernel confinement an EACCES/EPERM cannot be told apart
+            # from the sandbox denying the target, so it is never evidence.
+            return InductionResult("UNDETERMINED", family, "Induction hit a permission denial under kernel sandbox confinement; it is not evidence about the target's own boundary.", evidence)
         if not at_hypothesized_call:
             return InductionResult("ERROR_PATH_REACHABLE", family, f"Malformed input reached an opaque {error_name}, but the exception did not originate at the hypothesized parser call.", evidence)
         if error_name in _NAMED_BOUNDARY_ERRORS:
