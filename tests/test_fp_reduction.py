@@ -166,3 +166,28 @@ def test_downweight_names_the_reason_and_keeps_the_finding():
     assert finding.severity == "LOW"                    # down-weighted
     assert finding.module_path == "test/run.js"         # present, not suppressed
     assert "test module" in finding.reasoning.lower()   # the degradation is named (honest)
+
+
+def test_credential_word_as_a_modifier_is_not_a_hardcoded_credential(tmp_path):
+    # FP-009: a substring match read `token_type = 'phrase'` (49 times in
+    # the stdlib email header parser) as a hardcoded secret. The credential
+    # word must be the identifier's head noun, not a modifier.
+    (tmp_path / "parser.py").write_text(
+        "class Phrase:\n"
+        "    token_type = 'phrase'\n"
+        "password_prompt = 'Enter your password: '\n"
+        "secret_santa = 'alice'\n"
+        "headers = {'token_type': 'bearer'}\n"
+    )
+    (tmp_path / "settings.py").write_text(
+        "api_token = 'tok-9f8e7d6c5b4a'\n"
+        "DB_PASSWORD = 'hunter2-real'\n"
+        "client = {'client_secret': 's3cr3t-value'}\n"
+    )
+    (tmp_path / "main.py").write_text("import parser, settings\n")
+    result = security_audit(tmp_path, {"parser.py", "settings.py", "main.py"})
+    findings = [f for f in result.findings if f.family == "hardcoded-credential"]
+    flagged = {(f.path, f.description) for f in findings}
+    assert not any(path == "parser.py" for path, _ in flagged), flagged
+    assert {path for path, _ in flagged} == {"settings.py"}
+    assert len(findings) == 3

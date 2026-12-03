@@ -15,7 +15,29 @@ class SecurityFinding:
     exploitability: str = "NOT_ASSESSED"
     column: int | None = None
 
-_CRED = re.compile(r"(password|passwd|secret|token|api[_-]?key|credential)", re.I)
+_CREDENTIAL_HEADS = {"password", "passwd", "secret", "token", "credential", "credentials", "apikey"}
+_CREDENTIAL_KEY_QUALIFIERS = {"api", "secret"}
+_IDENTIFIER_SEGMENTS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def _is_credential_name(name: str) -> bool:
+    """Whether an identifier names a credential, judged by its head noun.
+
+    A substring match flagged any name containing a credential word, so
+    `token_type = 'phrase'` in a header parser (49 findings in
+    email/_header_value_parser.py) read as a hardcoded secret. In English
+    compound identifiers the last segment names the thing (`api_token`,
+    `DB_PASSWORD`, `secret_key`); an earlier one only modifies it
+    (`token_type`, `password_prompt`, `secret_santa`). The credential word
+    must therefore be the last segment, or `key` qualified by `api` or
+    `secret`.
+    """
+    segments = [segment.lower() for segment in _IDENTIFIER_SEGMENTS.findall(name)]
+    if not segments:
+        return False
+    if segments[-1] in _CREDENTIAL_HEADS:
+        return True
+    return len(segments) >= 2 and segments[-1] == "key" and segments[-2] in _CREDENTIAL_KEY_QUALIFIERS
 _PLACEHOLDER = re.compile(r"^(changeme|change_me|example|placeholder|your[_ -].*|<.*>)$", re.I)
 _SUBPROCESS_CALLS = {"run", "Popen", "call", "check_call", "check_output"}
 _SQL_EXEC_METHODS = {"execute", "executemany", "executescript"}
@@ -46,13 +68,13 @@ def _assigned(tree):
         value = getattr(n, "value", None)
         for target in targets:
             name = _credential_target_name(target)
-            if name and _CRED.search(name) and _is_non_placeholder_credential_literal(value):
+            if name and _is_credential_name(name) and _is_non_placeholder_credential_literal(value):
                 yield SecurityFinding("hardcoded-credential", "", n.lineno, f"non-empty credential-like string assigned to {name}")
         if isinstance(n, ast.Dict):
             for key, value in zip(n.keys, n.values):
                 if (
                     isinstance(key, ast.Constant) and isinstance(key.value, str)
-                    and _CRED.search(key.value) and _is_non_placeholder_credential_literal(value)
+                    and _is_credential_name(key.value) and _is_non_placeholder_credential_literal(value)
                 ):
                     yield SecurityFinding("hardcoded-credential", "", n.lineno, f"non-empty credential-like string stored under {key.value!r}")
 
@@ -74,7 +96,7 @@ def _getenv_default_credential(tree):
             continue
         name_arg = node.args[0]
         env_name = name_arg.value if isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str) else ""
-        if _CRED.search(env_name):
+        if _is_credential_name(env_name):
             yield SecurityFinding("hardcoded-credential", "", node.lineno, f"os.getenv default value for {env_name!r} is a non-empty hardcoded credential")
 
 _WEBHOOK_PATH = re.compile(r"webhook", re.I)
