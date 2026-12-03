@@ -166,6 +166,15 @@ visible:
   concatenations, generics, templates, heredocs) finished within 2 s, and
   quadrupling the input to 80,000 roughly tripled the time (linear).
 
+- **Sharding invariant**: the same repository audited unsharded and with
+  `max_connected=3` yields the same finding set by the line-independent
+  identity of BUG-014 (corpus 112 = 112, stdlib 41 = 41, SKILLS 27 = 27; no
+  finding exclusive to either mode).
+- **MCP `run_skill`**: the skill name is checked against the loaded skills,
+  and the skills root is the package's own directory, not a caller-supplied
+  path; unsandboxed plugin execution is the documented threat model in
+  `DECISIONS.md`.
+
 ## Surfaces not yet reviewed
 
 - Language packs (Java, C#, Ruby, PHP, C/C++, JavaScript/TypeScript) beyond
@@ -175,7 +184,6 @@ visible:
 - The MCP servers as a whole (`forge/mcp_server.py`, `forge/loop_mcp.py`,
   `forge/cronos_mcp_server.py`) beyond the tools touched by BUG-013, BUG-015
   and BUG-022.
-- Sharding beyond the readers fixed in BUG-015.
 - The specialized agents (`forge/agents/`) beyond the false positives in
   `docs/false-positive-ledger.md` (FP-009 to FP-020).
 
