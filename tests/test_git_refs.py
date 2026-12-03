@@ -47,8 +47,23 @@ def test_resolve_ref_does_not_parse_a_flag_shaped_ref_as_an_option(tmp_path):
     repo = fixture_repo(tmp_path)
     with pytest.raises(ValueError, match="git ref not found"):
         resolve_ref(repo, "--upload-pack=/bin/false")
-    with pytest.raises(ValueError, match="could not archive git ref"):
+    with pytest.raises(ValueError, match="shaped like an option"):
         archive_ref(repo, "--upload-pack=/bin/false", tmp_path / "out")
+
+
+def test_archive_ref_never_lets_a_flag_shaped_ref_truncate_a_file(tmp_path):
+    # The trailing "--" never protected `ref`, which precedes it:
+    # archive_ref(repo, "--output=FILE") opened and truncated FILE before
+    # git failed for lack of a tree-ish. Checking only that an error was
+    # raised missed the side effect.
+    from forge.git_refs import archive_ref
+    repo = fixture_repo(tmp_path)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    for ref in (f"--output={victim}", f" --output={victim}"):
+        with pytest.raises(ValueError):
+            archive_ref(repo, ref, tmp_path / "out")
+    assert victim.read_text() == "keep"
 
 
 def test_audit_ref_reads_committed_tree_without_mutating_repository(tmp_path):
