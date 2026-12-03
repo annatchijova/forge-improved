@@ -84,7 +84,7 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-005 | A verifier holding the seal key accepted an altered artifact whose authentication tag was stripped; now `MISSING` and `ok: False` unless `--allow-unauthenticated` | `ca62707` | `tests/test_sealing.py` |
 | BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | `ca62707` | `tests/test_sealing.py` |
 | BUG-008 | `verify_sealed` crashed on 7 malformed shapes (non-object top level, manifest or chain entry; non-list chain; a float anywhere, which a JSON `0.5` produces) and returned an incomplete result for an unsupported canonicalize version; now every case is a complete `ok: False` verdict | `eee2797` | `tests/test_sealing.py` |
-| BUG-007 | `finding_set_digest` was written into the manifest but never verified, so tail truncation with an edited `reported_chain_length` passed; now checked against the chain's findings (a full-access attacker without keys can still recompute it, as documented) | pending | `tests/test_sealing.py` |
+| BUG-007 | `finding_set_digest` was written into the manifest but never verified, so tail truncation with an edited `reported_chain_length` passed; now checked against the chain's findings (a full-access attacker without keys can still recompute it, as documented) | `eb1b689` | `tests/test_sealing.py` |
 
 ## Surfaces checked without a finding
 
