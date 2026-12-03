@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 from forge.models import Recommendation
 from forge.io import load_json
+from forge.sealing import verify_sealed
 from forge.agent_protocol import mandatory_protocol
 
 
@@ -34,6 +35,9 @@ def _domains(metrics: dict, module: str) -> set[str]:
 def recommend(sealed_path: str | Path, metrics_path: str | Path | None = None) -> tuple[Recommendation, ...]:
     """Generate bounded suggestions from a completed sealed artifact."""
     sealed = load_json(sealed_path, f"sealed manifest {sealed_path}")
+    verification = verify_sealed(sealed)
+    if not verification["ok"]:
+        raise ValueError(f"refusing to recommend from an unverified sealed artifact: {verification['issues']}")
     metrics = load_json(metrics_path, f"metrics artifact {metrics_path}") if metrics_path else {}
     grouped: dict[tuple[str, str, str], dict[str, object]] = {}
 

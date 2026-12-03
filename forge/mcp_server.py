@@ -193,7 +193,9 @@ def get_findings(run_output_dir: str, agent: str | None = None) -> list | dict:
     try:
         if path.is_file():
             data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data.get("chain"), list): return _error("malformed_artifact", "sealed manifest has no chain list")
+            if not isinstance(data, dict) or not isinstance(data.get("chain"), list): return _error("malformed_artifact", "sealed manifest has no chain list")
+            verification = verify_sealed(data)
+            if not verification["ok"]: return _error("unverified_artifact", "sealed manifest failed verification", issues=verification["issues"])
             return runtime.get_findings(run, agent)
 
         # A sharded run deliberately has no parent sealed manifest.  Read each
@@ -205,8 +207,11 @@ def get_findings(run_output_dir: str, agent: str | None = None) -> list | dict:
                 continue
             sealed = Path(shard.get("artifacts", {}).get("sealed", ""))
             data = json.loads(sealed.read_text(encoding="utf-8"))
-            if not isinstance(data.get("chain"), list):
+            if not isinstance(data, dict) or not isinstance(data.get("chain"), list):
                 return _error("malformed_artifact", f"sealed shard manifest has no chain list: {sealed}")
+            verification = verify_sealed(data)
+            if not verification["ok"]:
+                return _error("unverified_artifact", f"sealed shard manifest failed verification: {sealed}", issues=verification["issues"])
             for entry in data["chain"]:
                 finding = entry.get("finding", {})
                 if agent is None or finding.get("agent", "bug_investigator") == agent:

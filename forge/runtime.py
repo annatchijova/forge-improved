@@ -38,7 +38,7 @@ from forge.contradictions import find_contradictions
 from forge.snapshot import snapshot_sha256
 from forge.report import render_report
 from forge.reporting import render_dashboard
-from forge.sealing import read_and_verify, write_sealed_manifest, write_findings_jsonl, write_findings_sarif
+from forge.sealing import read_and_verify, verify_sealed, write_sealed_manifest, write_findings_jsonl, write_findings_sarif
 from forge.tracing import RuntimeTrace
 from forge.verification import verify_hypotheses, write_verification_manifest
 from forge.git_refs import archive_ref, changed_files, resolve_ref
@@ -944,6 +944,11 @@ class Runtime:
 
     def get_findings(self, run_output_dir: str | Path, agent: str | None = None) -> list[dict[str, Any]]:
         data = load_json(Path(run_output_dir) / "verification-manifest.sealed.json", f"sealed manifest in {run_output_dir}")
+        # Findings leave a sealed artifact only after it verifies: callers
+        # (agents over MCP included) treat them as sealed evidence.
+        verification = verify_sealed(data)
+        if not verification["ok"]:
+            raise ValueError(f"refusing findings from an unverified sealed artifact: {verification['issues']}")
         findings = [entry.get("finding", {}) for entry in data.get("chain", [])]
         return [item for item in findings if agent is None or item.get("agent", "bug_investigator") == agent]
 
