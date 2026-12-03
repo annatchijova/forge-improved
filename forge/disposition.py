@@ -165,10 +165,12 @@ def determine_disposition(*, coverage: Any, triage: Any, governance: Any,
     # still shows up in evidence_boundary below either way, so it is
     # reported, never hidden - it just no longer blocks a completeness claim
     # on its own.
-    if excluded_modules or unsupported_sources or undetermined or skipped.get("excluded_by_policy"):
+    if excluded_modules or unsupported_sources or undetermined or skipped.get("excluded_by_policy") or skipped.get("symlink_outside_repository"):
         declared_boundary = boundary
         if skipped.get("excluded_by_policy"):
             declared_boundary += (f"policy_excluded_files: {len(skipped['excluded_by_policy'])} file(s)",)
+        if skipped.get("symlink_outside_repository"):
+            declared_boundary += (f"symlinks_outside_repository_not_read: {len(skipped['symlink_outside_repository'])} file(s)",)
         return AuditDisposition(
             "COMPLETE_WITHIN_DECLARED_SCOPE",
             "DECLARED_SCOPE_BOUNDARY",

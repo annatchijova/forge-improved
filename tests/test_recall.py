@@ -55,3 +55,19 @@ def test_variant_recall_is_versioned_without_turning_known_misses_into_build_fai
     assert "incidental_hit" not in shell
     assert shell["mechanism_check"]["passed"] is False
     assert next(row for row in result["hypothesis_mismatches"] if row["case"] == "variant-float-container")
+
+
+def test_recall_gates_decide_on_exact_counts_not_the_rounded_float():
+    from fractions import Fraction
+
+    from forge.recall import _exact_recall
+
+    # Rounds to 0.9 at six places; must still be below a 0.90 floor.
+    edge = {"detected": 8999996, "total": 10000000, "recall": round(8999996 / 10000000, 6)}
+    assert edge["recall"] == 0.9
+    assert _exact_recall(edge) < Fraction("0.90")
+    # An observed variant score just under its baseline is a regression,
+    # even when both round to the same displayed value.
+    assert _exact_recall({"detected": 2, "total": 3, "recall": 0.666667}) < _exact_recall({"detected": 666667, "total": 1000000, "recall": 0.666667})
+    # Older baselines that carry only the rounded value still compare.
+    assert _exact_recall({"recall": 0.75}) == Fraction(3, 4)

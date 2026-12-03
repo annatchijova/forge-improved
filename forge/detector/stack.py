@@ -80,6 +80,19 @@ def discover_files(root: str | os.PathLike[str], include_excluded: bool = False)
     return sorted(p for p in base.rglob("*") if p.is_file() and (include_excluded or not is_excluded_by_policy(p, base)))
 
 
+def resolves_outside(path: Path, root: str | os.PathLike[str]) -> bool:
+    """Whether `path`, symlinks followed, lies outside the repository root.
+
+    Covers a symlinked file and, on Pythons whose rglob follows directory
+    symlinks, any file reached through a symlinked directory.
+    """
+    try:
+        resolved, base = path.resolve(), Path(root).resolve()
+    except (OSError, RuntimeError):
+        return True
+    return resolved != base and base not in resolved.parents
+
+
 def is_excluded_by_policy(path: Path, root: Path) -> bool:
     """Return whether a path is outside the agent audit boundary."""
     return exclusion_reason(path, root) is not None
@@ -92,6 +105,12 @@ def exclusion_reason(path: Path, root: Path) -> str | None:
     different coverage boundaries.  Keep that distinction available to the
     runtime instead of flattening all three into ``excluded_by_policy``.
     """
+    # Checked before anything reads the file: a symlink in the audited tree
+    # that resolves outside it (`settings.py -> /home/user/.secret`) used to
+    # be analyzed as repository source, copying host lines into sealed
+    # evidence. Size and binary checks would already read the target.
+    if resolves_outside(path, root):
+        return "symlink_outside_repository"
     relative = path.relative_to(root)
     if path.name in SKIP_FILE_NAMES or any(part in SKIP_DIRS for part in relative.parts):
         return "excluded_by_policy"

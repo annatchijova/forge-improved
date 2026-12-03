@@ -5,6 +5,7 @@ import json
 import subprocess
 from pathlib import Path
 from typing import Any
+from forge.sealing import verify_sealed
 
 
 def _source_commit(repository: str, finding: dict[str, Any]) -> str | None:
@@ -80,7 +81,7 @@ def write_markdown_report(*, sealed: dict[str, Any], metrics: dict[str, Any], pr
         "# FORGE audit report",
         "",
         f"Repository: `{profile.get('repository', 'unknown')}`",
-        f"Seal: **{'VERIFIED' if sealed.get('chain') is not None else 'UNKNOWN'}**",
+        f"Seal: **{'VERIFIED' if verify_sealed(sealed)['ok'] else 'FAILED VERIFICATION'}**",
         f"Findings: **{len(findings)}** · Discarded hypotheses: **{len(manifest.get('discarded', []))}**",
         f"Finding-set digest: `{manifest.get('finding_set_digest', metrics.get('findings', {}).get('finding_digest', 'unavailable'))}`",
         f"Eligible source coverage: **{ratio.get('numerator', 0)}/{denominator} ({percent:.1f}%)**",

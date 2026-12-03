@@ -15,7 +15,9 @@ def test_canonical_findings_preserve_external_and_native_layers():
 
 def test_canonical_finding_set_can_be_sealed_and_verified():
     records = build_canonical_findings([{"id": "H1", "statement": "external"}], [])
-    sealed = seal_findings(records, {"finding_set_digest": "test"})
+    from forge.multi_agent import _digest
+
+    sealed = seal_findings(records, {"finding_set_digest": _digest(records)})
     assert verify_sealed(sealed)["ok"]
     assert sealed["chain"][0]["finding"]["source_layer"] == "codex_external"
 

@@ -166,3 +166,199 @@ def test_downweight_names_the_reason_and_keeps_the_finding():
     assert finding.severity == "LOW"                    # down-weighted
     assert finding.module_path == "test/run.js"         # present, not suppressed
     assert "test module" in finding.reasoning.lower()   # the degradation is named (honest)
+
+
+def test_credential_word_as_a_modifier_is_not_a_hardcoded_credential(tmp_path):
+    # FP-009: a substring match read `token_type = 'phrase'` (49 times in
+    # the stdlib email header parser) as a hardcoded secret. The credential
+    # word must be the identifier's head noun, not a modifier.
+    (tmp_path / "parser.py").write_text(
+        "class Phrase:\n"
+        "    token_type = 'phrase'\n"
+        "password_prompt = 'Enter your password: '\n"
+        "secret_santa = 'alice'\n"
+        "headers = {'token_type': 'bearer'}\n"
+    )
+    (tmp_path / "settings.py").write_text(
+        "api_token = 'tok-9f8e7d6c5b4a'\n"
+        "DB_PASSWORD = 'hunter2-real'\n"
+        "client = {'client_secret': 's3cr3t-value'}\n"
+    )
+    (tmp_path / "main.py").write_text("import parser, settings\n")
+    result = security_audit(tmp_path, {"parser.py", "settings.py", "main.py"})
+    findings = [f for f in result.findings if f.family == "hardcoded-credential"]
+    flagged = {(f.path, f.description) for f in findings}
+    assert not any(path == "parser.py" for path, _ in flagged), flagged
+    assert {path for path, _ in flagged} == {"settings.py"}
+    assert len(findings) == 3
+
+
+def test_os_path_predicates_and_decompositions_are_not_traversal_sinks(tmp_path):
+    # FP-010: every os.path function but normpath/realpath/basename counted
+    # as a sink, so exists/isfile/splitext on a parameter (41 of 126
+    # findings on benign stdlib code) read as path traversal. Only functions
+    # that compose a new path stay sinks; open() is unchanged.
+    (tmp_path / "files.py").write_text(
+        "import os\n"
+        "def probe(name):\n"
+        "    if os.path.exists(name) and os.path.isfile(name):\n"
+        "        return os.path.splitext(name)[0], os.path.getsize(name), os.path.dirname(name)\n"
+        "def build(user_path):\n"
+        "    return os.path.join('/srv', user_path)\n"
+        "def read(user_path):\n"
+        "    return open(user_path).read()\n"
+    )
+    (tmp_path / "main.py").write_text("import files\n")
+    result = security_audit(tmp_path, {"files.py", "main.py"})
+    lines = sorted(f.line for f in result.findings if f.family == "path-traversal")
+    assert lines == [6, 8], lines
+
+
+def test_a_method_receiver_is_not_external_input(tmp_path):
+    # FP-011: the receiver counted as an untrusted parameter, so
+    # open(cls.DEFAULT) was path traversal and Parser.parse(self, fp) a
+    # boundary gap. Real parameters of methods, staticmethods and module
+    # functions are still origins.
+    (tmp_path / "store.py").write_text(
+        "class Store:\n"
+        "    def reload(self):\n"
+        "        return open(self).read()\n"
+        "    @classmethod\n"
+        "    def build(cls, name):\n"
+        "        return open(cls.DEFAULT).read()\n"
+        "    def read_named(self, name):\n"
+        "        return open(name).read()\n"
+        "    @staticmethod\n"
+        "    def read_static(name):\n"
+        "        return open(name).read()\n"
+        "def read_module(name):\n"
+        "    return open(name).read()\n"
+    )
+    (tmp_path / "main.py").write_text("import store\n")
+    result = security_audit(tmp_path, {"store.py", "main.py"})
+    assert sorted(f.line for f in result.findings if f.family == "path-traversal") == [8, 11, 13]
+
+
+def test_boundary_skill_ignores_the_receiver():
+    import ast as _ast
+
+    from forge.ast_receivers import mark_method_receivers, receiver_of
+
+    tree = _ast.parse("class P:\n    def parse(self, fp):\n        return Parser.parse(self, fp)\n    @staticmethod\n    def s(x):\n        return x\n")
+    mark_method_receivers(tree)
+    functions = {node.name: node for node in _ast.walk(tree) if isinstance(node, _ast.FunctionDef)}
+    assert receiver_of(functions["parse"]) == "self"
+    assert receiver_of(functions["s"]) is None
+
+
+def test_safe_yaml_loaders_are_recognized_and_unsafe_subclasses_are_not(tmp_path):
+    # FP-015: only a Loader written as `<x>.SafeLoader` counted as safe, so a
+    # module's own SafeLoader subclass (SKILLS tools/validate_skills.py),
+    # an imported SafeLoader, CSafeLoader or a positional loader were CODE
+    # FACT findings. A subclass that registers a python-tag constructor or a
+    # multi-constructor is unsafe again.
+    (tmp_path / "y.py").write_text(
+        "import yaml\n"
+        "from yaml import SafeLoader\n"
+        "class Dup(yaml.SafeLoader):\n"
+        "    pass\n"
+        "Dup.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, lambda l, n: {})\n"
+        "class Evil(yaml.SafeLoader):\n"
+        "    pass\n"
+        "Evil.add_constructor('tag:yaml.org,2002:python/object/apply', None)\n"
+        "def f(d):\n"
+        "    a = yaml.load(d, Loader=Dup)\n"
+        "    b = yaml.load(d, Loader=SafeLoader)\n"
+        "    c = yaml.load(d, yaml.SafeLoader)\n"
+        "    e = yaml.load(d, Loader=yaml.CSafeLoader)\n"
+        "    g = yaml.load(d, Loader=Evil)\n"
+        "    h = yaml.load(d, Loader=yaml.Loader)\n"
+        "    i = yaml.load(d)\n"
+    )
+    (tmp_path / "main.py").write_text("import y\n")
+    result = security_audit(tmp_path, {"y.py", "main.py"})
+    assert sorted(f.line for f in result.findings if f.family == "unsafe-deserialization") == [14, 15, 16]
+
+
+def test_assignment_applies_the_same_barriers_as_the_sink(tmp_path):
+    # FP-016: a sanitizer or mapping key inside an assigned value was
+    # ignored, so `p = CONFIG[user]; open(p)` was a finding while
+    # `open(CONFIG[user])` was clean. The container and raw cases stay.
+    (tmp_path / "m.py").write_text(
+        "import os\n"
+        "CONFIG = {'a': '/srv/a'}\n"
+        "def via_name(user):\n"
+        "    p = CONFIG[user]\n"
+        "    return open(p).read()\n"
+        "def normalized_via_name(user):\n"
+        "    p = '/srv/' + os.path.basename(user)\n"
+        "    return open(p).read()\n"
+        "def container(user):\n"
+        "    p = user.get('name')\n"
+        "    return open(p).read()\n"
+        "def raw(user):\n"
+        "    p = '/srv/' + user\n"
+        "    return open(p).read()\n"
+    )
+    (tmp_path / "main.py").write_text("import m\n")
+    result = security_audit(tmp_path, {"m.py", "main.py"})
+    assert sorted(f.line for f in result.findings if f.family == "path-traversal") == [11, 14]
+
+
+def test_placeholder_and_numeric_sql_fragments_are_not_injection(tmp_path):
+    # FP-017: `",".join("?" * len(chunk))` from untrusted ids was a CODE
+    # FACT injection (SKILLS sql_aggregation.py). The input only sets how
+    # many placeholders exist. Raw values, joined values and a
+    # comprehension that reproduces them remain findings.
+    (tmp_path / "q.py").write_text(
+        "def batched(conn, ids):\n"
+        "    for i in range(0, len(ids), 999):\n"
+        "        chunk = ids[i:i + 999]\n"
+        "        ph = ','.join('?' * len(chunk))\n"
+        "        conn.execute(f'SELECT * FROM t WHERE id IN ({ph})', chunk)\n"
+        "def gen(conn, ids):\n"
+        "    ph = ', '.join('?' for _ in ids)\n"
+        "    conn.execute(f'SELECT * FROM t WHERE id IN ({ph})', ids)\n"
+        "def limit(conn, n):\n"
+        "    conn.execute(f'SELECT * FROM t LIMIT {int(n)}')\n"
+        "def raw(conn, name):\n"
+        "    conn.execute(f\"SELECT * FROM t WHERE name = '{name}'\")\n"
+        "def joined(conn, names):\n"
+        "    ph = ','.join(names)\n"
+        "    conn.execute(f'SELECT * FROM t WHERE name IN ({ph})')\n"
+        "def comp_value(conn, names):\n"
+        "    ph = ','.join(n for n in names)\n"
+        "    conn.execute(f'SELECT * FROM t WHERE name IN ({ph})')\n"
+    )
+    (tmp_path / "main.py").write_text("import q\n")
+    result = security_audit(tmp_path, {"q.py", "main.py"})
+    assert sorted(f.line for f in result.findings if f.family == "sql-injection") == [12, 15, 18]
+
+
+def test_failure_boundary_for_commands_is_the_enclosing_try_not_nearby_text():
+    # FP-020: a `try:` within the four preceding lines counted as a failure
+    # boundary, so a call wrapped by a try further up was reported and an
+    # unrelated nearby `try:` would suppress a real one. A call inside an
+    # except handler is not protected by that try.
+    from forge.hypotheses import _candidates
+
+    source = (
+        "import subprocess\n"
+        "def wrapped(rev):\n"
+        "    try:\n"
+        "        a = 1\n"
+        "        b = 2\n"
+        "        c = 3\n"
+        "        d = 4\n"
+        "        return subprocess.check_output(['git', 'show', rev])\n"
+        "    except subprocess.CalledProcessError:\n"
+        "        raise ValueError('bad rev')\n"
+        "def unrelated(rev):\n"
+        "    try:\n"
+        "        x = int(rev)\n"
+        "    except ValueError:\n"
+        "        x = 0\n"
+        "    return subprocess.check_output(['git', 'show', rev])\n"
+    ).splitlines()
+    hypotheses, _omitted = _candidates("c.py", tuple(source), "Python")
+    assert [h.file_lines for h in hypotheses] == [(16,)]

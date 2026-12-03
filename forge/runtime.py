@@ -38,7 +38,7 @@ from forge.contradictions import find_contradictions
 from forge.snapshot import snapshot_sha256
 from forge.report import render_report
 from forge.reporting import render_dashboard
-from forge.sealing import read_and_verify, write_sealed_manifest, write_findings_jsonl, write_findings_sarif
+from forge.sealing import read_and_verify, verify_sealed, write_sealed_manifest, write_findings_jsonl, write_findings_sarif
 from forge.tracing import RuntimeTrace
 from forge.verification import verify_hypotheses, write_verification_manifest
 from forge.git_refs import archive_ref, changed_files, resolve_ref
@@ -135,7 +135,7 @@ def _coverage(root: Path, families=(), discovered=None, analyzed_paths=(),
     """
     discovered = discovered if discovered is not None else discover_files(root, include_excluded=True)
     skipped: dict[str, list[str]] = {
-        "excluded_by_policy": [], "oversized_file": [], "binary_file": [],
+        "excluded_by_policy": [], "symlink_outside_repository": [], "oversized_file": [], "binary_file": [],
         "unreadable_file": [], "non_utf8_text": [], "syntax_error": [],
         "out_of_detector_scope": [], "unsupported_language_not_analyzed": [],
         "non_source_not_analyzed": [],
@@ -226,7 +226,7 @@ _REPOSITORY_WIDE_COVERAGE_KEYS = ("files_discovered", "eligible_source_files")
 # but a lexical file is only syntax-checked by the shard that scanned it, so
 # the bucket mixes the two and cannot be compared for equality.
 _REPOSITORY_WIDE_SKIPPED_BUCKETS = (
-    "excluded_by_policy", "oversized_file", "binary_file", "unreadable_file",
+    "excluded_by_policy", "symlink_outside_repository", "oversized_file", "binary_file", "unreadable_file",
     "non_utf8_text", "unsupported_language_not_analyzed", "non_source_not_analyzed",
 )
 
@@ -939,12 +939,16 @@ class Runtime:
         comparison["comparison_artifact"] = str(comparison_path)
         return comparison
 
-    def verify_findings(self, sealed_path: str | Path) -> dict[str, Any]:
-        return read_and_verify(sealed_path)
+    def verify_findings(self, sealed_path: str | Path, *, allow_unauthenticated: bool = False, allow_ephemeral_attestation: bool = False) -> dict[str, Any]:
+        return read_and_verify(sealed_path, allow_unauthenticated=allow_unauthenticated, allow_ephemeral_attestation=allow_ephemeral_attestation)
 
     def get_findings(self, run_output_dir: str | Path, agent: str | None = None) -> list[dict[str, Any]]:
-        data = load_json(Path(run_output_dir) / "verification-manifest.sealed.json", f"sealed manifest in {run_output_dir}")
-        findings = [entry.get("finding", {}) for entry in data.get("chain", [])]
+        # Findings leave a seal only after it verifies (callers, agents over
+        # MCP included, treat them as sealed evidence), and a sharded run is
+        # read whole or not at all.
+        from forge.run_artifacts import load_verified_findings
+
+        findings = load_verified_findings(run_output_dir)
         return [item for item in findings if agent is None or item.get("agent", "bug_investigator") == agent]
 
     def get_audit_trace(self, run_output_dir: str | Path) -> dict[str, Any]:

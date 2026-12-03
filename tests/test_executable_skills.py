@@ -369,3 +369,52 @@ def seal(data):
     assert by_name["deterministic-core"].status == "APPLIED"
     assert by_name["deterministic-core"].evidence
     assert by_name["red-team-auditing"].status == "PROCESS_LEVEL"
+
+
+_IDENTITY_LEDGER = """\
+def read(self, filenames):
+    read_ok = []
+    for filename in filenames:
+        try:
+            with open(filename) as fp:
+                self._read(fp, filename)
+        except OSError:
+            continue
+        read_ok.append(filename)
+    return read_ok
+"""
+
+
+def test_honest_degradation_accepts_a_returned_ledger_of_succeeded_inputs(tmp_path):
+    # FP-012: configparser.read skips unreadable files but returns exactly
+    # the inputs it read; the dropped ones are the caller's set difference.
+    assert _skill_findings(_run(tmp_path, _IDENTITY_LEDGER), "honest-degradation") == []
+
+
+def test_honest_degradation_still_reports_a_ledger_mixed_with_derived_values(tmp_path):
+    mixed = _IDENTITY_LEDGER.replace("        read_ok.append(filename)\n", "        read_ok.append(filename)\n        read_ok.append(fp.name.upper())\n")
+    assert len(_skill_findings(_run(tmp_path, mixed), "honest-degradation")) == 1
+
+
+def test_sql_aggregation_skill_ignores_a_query_that_is_the_loop_iterable(tmp_path):
+    # FP-018: `for row in conn.execute(...)` runs the query once, but the
+    # first For ancestor made it "N+1" (SKILLS sql_aggregation.py:41, 51).
+    # A query in a loop body, a while condition, or an inner loop's
+    # iterable repeated by an outer loop is still reported.
+    result = _run(tmp_path, """\
+def iterable(conn):
+    for row in conn.execute("SELECT * FROM t"):
+        print(row)
+def body(conn, ids):
+    for i in ids:
+        conn.execute("SELECT * FROM t WHERE id = ?", (i,))
+def nested(conn, groups):
+    for g in groups:
+        for row in conn.execute("SELECT * FROM t WHERE g = ?", (g,)):
+            print(row)
+def cond(conn):
+    while conn.execute("SELECT 1").fetchone():
+        pass
+""")
+    lines = sorted(int(f.evidence[0].source.split(":")[1]) for f in _skill_findings(result, "sql-aggregation-not-materialization"))
+    assert lines == [6, 9, 12]

@@ -5,8 +5,20 @@ import subprocess
 import sys
 from pathlib import Path
 
+import hashlib
+
+import pytest
+
 from forge.models import Evidence, Finding, VerificationManifest
+from forge.canonical import canonical_json
 from forge.sealing import seal_manifest, verify_sealed, write_findings_jsonl
+
+
+def _recommit_finding_set(sealed):
+    """What a full-access attacker does after editing findings: recompute the commitment."""
+    findings = [entry["finding"] for entry in sealed["chain"]]
+    sealed["manifest"]["finding_set_digest"] = hashlib.sha256(canonical_json(findings).encode("utf-8")).hexdigest()
+    return sealed
 
 
 def _manifest():
@@ -31,16 +43,24 @@ def test_chain_passes_and_catches_local_tamper_but_not_full_cascade_forgery():
         entry["prev_hash"] = previous
         entry["hash"] = _digest({"index": entry["index"], "finding": entry["finding"]}, previous)
         previous = entry["hash"]
-    assert verify_sealed(forged)["ok"]
+    # Without a key, a full-access attacker who also recomputes the
+    # finding-set commitment produces a consistent forgery (documented).
+    assert not verify_sealed(forged)["ok"]
+    assert verify_sealed(_recommit_finding_set(forged))["ok"]
 
 
-def test_truncation_with_edited_reported_length_is_expected_limitation():
+def test_tail_truncation_is_caught_by_the_finding_set_digest():
     sealed = seal_manifest(_manifest())
     truncated = copy.deepcopy(sealed)
     truncated["chain"] = truncated["chain"][:2]
     truncated["reported_chain_length"] = 2
-    # This deliberately passes: the length is a freely editable convenience field.
-    assert verify_sealed(truncated)["ok"]
+    # The length is a freely editable convenience field; the manifest's
+    # finding_set_digest is what commits to the whole set.
+    result = verify_sealed(truncated)
+    assert result["ok"] is False
+    assert "finding_set_digest does not match the chain's findings" in result["issues"]
+    # A full-access attacker without keys can still recompute it.
+    assert verify_sealed(_recommit_finding_set(truncated))["ok"]
 
 
 def test_optional_hmac_authentication_covers_the_complete_artifact(monkeypatch):
@@ -177,3 +197,104 @@ def test_seal_verifies_with_both_authentication_and_persistent_attestation_keys(
     assert failed["ok"] is False
     assert failed["authentication_status"] == "FAILED"
     assert failed["attestation_status"] == "FAILED"
+
+
+def _rechained_without_last_finding(sealed):
+    """Return an attacker's copy: last finding removed and the chain rebuilt."""
+    from forge.sealing import GENESIS_HASH, _digest
+
+    forged = copy.deepcopy(sealed)
+    findings = [entry["finding"] for entry in forged["chain"]][:-1]
+    previous, chain = GENESIS_HASH, []
+    for index, finding in enumerate(findings):
+        digest = _digest({"index": index, "finding": finding}, previous)
+        chain.append({"index": index, "prev_hash": previous, "finding": finding, "hash": digest})
+        previous = digest
+    forged["chain"] = chain
+    forged["reported_chain_length"] = len(chain)
+    return _recommit_finding_set(forged)
+
+
+def test_verifier_with_seal_key_rejects_an_artifact_whose_tag_was_stripped(monkeypatch):
+    monkeypatch.setenv("FORGE_SEAL_HMAC_KEY", "test-only-external-key")
+    monkeypatch.delenv("FORGE_ATTESTATION_KEY", raising=False)
+    forged = _rechained_without_last_finding(seal_manifest(_manifest()))
+    forged.pop("authentication")
+
+    verified = verify_sealed(forged)
+    assert verified["ok"] is False
+    assert verified["authentication_status"] == "MISSING"
+
+    accepted = verify_sealed(forged, allow_unauthenticated=True)
+    assert accepted["ok"] is True
+    assert accepted["authentication_status"] == "MISSING"
+    assert accepted["accepted_downgrades"]
+
+
+def test_allow_unauthenticated_never_excuses_a_wrong_tag(monkeypatch):
+    monkeypatch.setenv("FORGE_SEAL_HMAC_KEY", "test-only-external-key")
+    forged = _rechained_without_last_finding(seal_manifest(_manifest()))
+    verified = verify_sealed(forged, allow_unauthenticated=True)
+    assert verified["ok"] is False
+    assert verified["authentication_status"] == "FAILED"
+
+
+@pytest.mark.parametrize("downgrade", ["ephemeral", "absent"])
+def test_verifier_with_attestation_key_rejects_a_downgraded_attestation(monkeypatch, downgrade):
+    monkeypatch.delenv("FORGE_SEAL_HMAC_KEY", raising=False)
+    monkeypatch.setenv("FORGE_ATTESTATION_KEY", "test-only-persistent-attestation-key")
+    forged = _rechained_without_last_finding(seal_manifest(_manifest()))
+    if downgrade == "ephemeral":
+        forged["source_attestation_mode"] = "EPHEMERAL"
+    else:
+        forged.pop("source_attestation")
+        forged.pop("source_attestation_mode")
+
+    verified = verify_sealed(forged)
+    assert verified["ok"] is False
+    assert verified["attestation_ok"] is False
+
+    accepted = verify_sealed(forged, allow_ephemeral_attestation=True)
+    assert accepted["ok"] is True
+    assert accepted["attestation_ok"] is None
+    assert accepted["accepted_downgrades"]
+
+
+def test_allow_ephemeral_attestation_never_excuses_a_wrong_persistent_token(monkeypatch):
+    monkeypatch.setenv("FORGE_ATTESTATION_KEY", "test-only-persistent-attestation-key")
+    forged = _rechained_without_last_finding(seal_manifest(_manifest()))
+    verified = verify_sealed(forged, allow_ephemeral_attestation=True)
+    assert verified["ok"] is False
+    assert verified["attestation_status"] == "FAILED"
+
+
+_MALFORMED = {
+    "top-level list": lambda sealed: [1],
+    "manifest not an object": lambda sealed: {**sealed, "manifest": []},
+    "chain not a list": lambda sealed: {**sealed, "chain": "x"},
+    "chain entry not an object": lambda sealed: {**sealed, "chain": [1]},
+    "float inside a finding": lambda sealed: {**sealed, "chain": [{**sealed["chain"][0], "finding": {"score": 0.5}}]},
+    "float inside the manifest": lambda sealed: {**sealed, "manifest": {**sealed["manifest"], "ratio": 2.5}},
+    "unsupported canonicalize_version": lambda sealed: {**sealed, "canonicalize_version": "9"},
+}
+
+
+@pytest.mark.parametrize("case", sorted(_MALFORMED))
+def test_malformed_artifacts_get_a_complete_failing_verdict_not_a_traceback(monkeypatch, case):
+    monkeypatch.setenv("FORGE_SEAL_HMAC_KEY", "test-only-external-key")
+    monkeypatch.setenv("FORGE_ATTESTATION_KEY", "test-only-persistent-attestation-key")
+    sealed = seal_manifest(_manifest())
+    honest = verify_sealed(sealed)
+    verified = verify_sealed(_MALFORMED[case](copy.deepcopy(sealed)))
+    assert verified["ok"] is False
+    assert set(verified) == set(honest)
+    assert verified["issues"]
+
+
+def test_canonical_json_refuses_non_string_keys_instead_of_colliding_them():
+    # str() coercion made these two different payloads encode identically,
+    # silently dropping the value under the integer key.
+    with pytest.raises(TypeError, match="non-string keys"):
+        canonical_json({1: "dropped", "1": "kept"})
+    with pytest.raises(TypeError, match="non-string keys"):
+        canonical_json({"outer": {2: "nested"}})

@@ -122,6 +122,35 @@ def _function_returns_collection_built_in_loop(function: ast.FunctionDef | ast.A
     return bool(collection_names & appended_names & returned_names)
 
 
+def _loop_returns_identity_ledger(handler: ast.ExceptHandler, parents: dict[ast.AST, ast.AST], function) -> bool:
+    """Whether the enclosing loop only records which inputs succeeded.
+
+    `for filename in filenames: try: ... except OSError: continue;
+    read_ok.append(filename)` then `return read_ok` (configparser.read)
+    returns exactly the inputs that were processed, so the dropped ones are
+    the caller's set difference: the drop is visible. A loop that appends a
+    derived value (`signals.append(Signal(item))`) is not a ledger, and one
+    derived append anywhere in the loop keeps the finding.
+    """
+    loop = next((node for node in _ancestors(handler, parents) if isinstance(node, (ast.For, ast.AsyncFor))), None)
+    if loop is None or function is None or not isinstance(loop.target, ast.Name):
+        return False
+    returned = {
+        child.id for node in ast.walk(function) if isinstance(node, ast.Return) and node.value is not None
+        for child in ast.walk(node.value) if isinstance(child, ast.Name)
+    }
+    appends = [
+        node for node in ast.walk(loop)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"append", "add", "insert"} and isinstance(node.func.value, ast.Name)
+        and node.func.value.id in returned
+    ]
+    return bool(appends) and all(
+        len(node.args) >= 1 and isinstance(node.args[-1], ast.Name) and node.args[-1].id == loop.target.id
+        for node in appends
+    )
+
+
 def _function_is_required_stage(function: ast.FunctionDef | ast.AsyncFunctionDef | None) -> bool:
     if function is None:
         return False
@@ -231,6 +260,7 @@ class HonestDegradationSkill:
                 drops_item
                 and _handler_is_in_loop(handler, parents)
                 and _function_returns_collection_built_in_loop(function)
+                and not _loop_returns_identity_ledger(handler, parents, function)
             )
             default_return = _default_return_values(body)
             required_stage_return = default_return and (

@@ -17,94 +17,6 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 
 ## Open
 
-### BUG-005 — A verifier holding the seal key accepts an artifact with the MAC stripped (`DECISION`)
-
-- **Where:** `forge/sealing.py`, `verify_sealed`.
-- **Reproduction:** with `FORGE_SEAL_HMAC_KEY` set at both seal and verify
-  time, remove a finding, rebuild the hash chain, and delete the
-  `authentication` field. `verify_sealed` returns `ok: True` with
-  `authentication_status: NOT_CONFIGURED`.
-- **Root cause:** whether authentication is required is read from the
-  artifact (presence of the field), not from the verifier's configuration.
-  The party being checked chooses whether it is checked.
-- **Severity:** high where the out-of-band key is the trust anchor, which is
-  the only reason to configure it. Without a key, the documented limitation
-  ("a full-access attacker can forge a consistent replacement chain") already
-  applies.
-- **Proposed fix:** when the verifier has the key, a missing tag is
-  `authentication_status: MISSING` and `ok: False`.
-- **Decision needed:** this makes artifacts sealed without a key fail on a
-  machine that has one. An explicit "accept unauthenticated" flag would keep
-  old artifacts verifiable on purpose rather than by default.
-
-### BUG-006 — A sealed artifact can downgrade its own attestation mode (`DECISION`)
-
-- **Where:** `forge/sealing.py`, `verify_sealed`.
-- **Reproduction:** with `FORGE_ATTESTATION_KEY` set, alter the findings and
-  set `source_attestation_mode` to `EPHEMERAL`. Verification reports
-  `EPHEMERAL_UNVERIFIABLE`, `attestation_ok: None`, and `ok: True`.
-- **Root cause:** same class as BUG-005; the artifact declares which check
-  applies to it.
-- **Severity:** medium. The status string is honest, but `ok: True` is what
-  consumers (reports, comparison, mining) gate on.
-- **Proposed fix:** with a persistent key configured, an `EPHEMERAL` claim
-  is `ok: False` unless explicitly accepted, as in BUG-005.
-
-### BUG-007 — `finding_set_digest` is written but never verified (`OPEN`)
-
-- **Where:** `forge/sealing.py`, `seal_manifest` writes it; `verify_sealed`
-  ignores it.
-- **Reproduction:** drop the last chain entries and fix
-  `reported_chain_length`. Without a key, `ok: True` although the stored
-  `finding_set_digest` no longer matches the chain's findings.
-- **Root cause:** a recorded commitment with no check behind it.
-- **Severity:** low. Without a key an attacker can recompute the digest too;
-  the check catches honest corruption and naive truncation, and makes the
-  field mean what it claims.
-- **Proposed fix:** when `manifest.finding_set_digest` is present, recompute
-  it from the chain's findings and fail integrity on mismatch.
-
-### BUG-008 — `verify_sealed` crashes on malformed artifacts (`OPEN`)
-
-- **Where:** `forge/sealing.py`, `verify_sealed`.
-- **Reproduction:** `manifest` not an object, `chain` not a list, a chain
-  entry not an object, or a top-level list: each raises `AttributeError`.
-- **Root cause:** the verifier assumes the shape of the input it exists to
-  distrust.
-- **Severity:** low. It fails closed (never a false `ok`), but every
-  consumer (CLI, MCP server, reports, comparison) gets a traceback instead
-  of a verdict.
-- **Proposed fix:** validate shape first and return `ok: False` with a
-  `malformed artifact` issue.
-
-### BUG-009 — `canonical_json` is not injective over dict keys (`LATENT`)
-
-- **Where:** `forge/canonical.py`, `_typed`.
-- **Reproduction:** `canonical_json({1: "a", "1": "b"}) ==
-  canonical_json({"1": "b"})`. The value `"a"` is silently dropped from the
-  canonical form, so a seal over it does not cover it.
-- **Root cause:** keys are coerced with `str(k)`, and the comprehension
-  keeps the last colliding key.
-- **Severity:** latent. Payloads that come from JSON only have string keys;
-  no in-memory sealed payload with non-string keys has been found yet.
-- **Proposed fix:** reject non-`str` keys with `TypeError`, as floats
-  already are. Changing the encoding instead would change every existing
-  digest.
-
-### BUG-010 — Recall and precision gates compare rounded floats (`OPEN`)
-
-- **Where:** `forge/recall.py` (`_score`, `below_floor`,
-  `variant_regressions`), `forge/precision.py` (`_score`).
-- **Reproduction:** a family recall of `0.8999996` rounds to `0.9` and passes
-  a `0.90` floor.
-- **Root cause:** a gate decides on `round(float, 6)` instead of an exact
-  ratio; it breaks the project rule that decision paths use `Fraction`.
-- **Severity:** low. Flipping a verdict needs about two million cases per
-  family; the current corpus cannot reach it. It is a contract violation, not
-  an observed wrong gate.
-- **Proposed fix:** decide on `Fraction(detected, total)` compared with
-  `Fraction(str(floor))`, and render the rounded value only for display.
-
 ### BUG-011 — Induction results do not record whether the worker was kernel-confined (`OPEN`)
 
 - **Where:** `forge/induction.py`, `forge/confinement.py`.
@@ -118,20 +30,39 @@ repository, a tampered artifact, or an honest operator can actually trigger.
   Because it varies by host, decide whether it enters the sealed payload
   (honest, but host-dependent) or sits beside it.
 
-### BUG-012 — Metadata writes outside the induction sandbox remain possible (`OPEN`)
+### BUG-016 — Parser hypotheses anchored on `def parse(` lines, and induction verdicts depended on it (`DECISION`)
 
-- **Where:** `forge/induction.py` worker, under Landlock.
-- **Reproduction:** hostile target code can `os.fchmod` (or `posix.chmod`,
-  `os.utime`) an outside file it can open for reading. Reproduced: mode
-  `0o600` changed to `0o666`.
-- **Root cause:** Landlock does not mediate metadata changes; the in-process
-  guard only catches the path forms of those calls.
-- **Severity:** low. Contents cannot be changed, but permission bits can,
-  for example making a private file world-readable.
-- **Proposed fix:** a seccomp filter denying `chmod`, `fchmod`, `fchmodat`,
-  `chown` and `utimensat` family syscalls in the worker; stdlib can install
-  one through `prctl` and `ctypes`, at the cost of per-architecture syscall
-  numbers.
+- **Where:** `forge/hypotheses.py` (`_candidates`), interacting with
+  `forge/induction.py` (`at_hypothesized_call`).
+- **Reproduction:** the pattern `\bparse\s*\(` is matched against the whole
+  line, so `def parse(raw):` is itself a "parser call". On benign stdlib code
+  12 of 19 parser findings point at a definition line. In
+  `tests/corpus/bug/parser-unhandled` the finding sits on line 3
+  (`def parse(raw):`); the real call, `json.loads(raw)`, is on line 4 and was
+  merged into it.
+- **Why it is more than a false positive:** induction then runs the function,
+  sees `JSONDecodeError` raised on line 4, finds it "not at the hypothesized
+  call" (line 3) and returns `ERROR_PATH_REACHABLE`, which keeps the finding.
+  Anchored on the right line, FORGE's own rule (`JSONDecodeError` is a named
+  boundary error) returns `FALSIFIED`. Measured over `tests/corpus`, the fix
+  changes the 28 induction records to 22: five parser
+  `ERROR_PATH_REACHABLE` and one `FALSIFIED` disappear, all in modules whose
+  function is named `parse`. Any real audit of code with a function named
+  `parse` (or a call on a `def` line) may carry the same inflated
+  `ERROR_PATH_REACHABLE` verdicts.
+- **The ground-truth conflict:** the canonical case `recall-parser-boundary`
+  ("unhandled json.loads is statically detected and inducted") and the
+  precision case `bug-parser-unhandled` expect a surviving finding on line 3.
+  With the fix and the line corrected to 4, the canonical recall gate fails
+  (`parser-boundary` 0.5), because induction falsifies it. The corpus and the
+  induction semantics disagree; the defect hid the disagreement.
+- **Decision needed:** is an unhandled `json.loads` that lets
+  `JSONDecodeError` escape a finding? If yes, the induction rule for named
+  errors must change (an uncaught named error escaping its function is still
+  a boundary gap). If no, the canonical case is wrong and becomes falsified by
+  induction (static detection stays). Either way the detector fix applies.
+- **Prepared fix:** kept out of the branch until the decision, as a patch
+  (definition headers dropped before matching; corpus line 3 -> 4).
 
 ## Fixed in this session
 
@@ -141,6 +72,19 @@ repository, a tampered artifact, or an honest operator can actually trigger.
 | BUG-002 | Induction wrote `__pycache__/*.pyc` into the audited tree, breaking the read-only audit path | `fd71723` | `tests/test_induction_sandbox.py` |
 | BUG-003 | The in-process guard was bypassed by `posix`, `_io`, `_socket`, `os.fork`, any `dir_fd` call, and fd-based `chmod`/`utime`; fixed at the kernel with Landlock, remaining gaps in BUG-011 and BUG-012 | `09ee7ce` | `tests/test_induction_confinement.py` |
 | BUG-004 | With both `FORGE_SEAL_HMAC_KEY` and `FORGE_ATTESTATION_KEY` set, every honest seal failed verification | `54cef0c` | `tests/test_sealing.py` |
+| BUG-005 | A verifier holding the seal key accepted an altered artifact whose authentication tag was stripped; now `MISSING` and `ok: False` unless `--allow-unauthenticated` | `ca62707` | `tests/test_sealing.py` |
+| BUG-006 | An artifact could declare itself `EPHEMERAL` (or drop its attestation) to skip a verifier's persistent key; now `ok: False` unless `--allow-ephemeral-attestation` | `ca62707` | `tests/test_sealing.py` |
+| BUG-008 | `verify_sealed` crashed on 7 malformed shapes (non-object top level, manifest or chain entry; non-list chain; a float anywhere, which a JSON `0.5` produces) and returned an incomplete result for an unsupported canonicalize version; now every case is a complete `ok: False` verdict | `eee2797` | `tests/test_sealing.py` |
+| BUG-007 | `finding_set_digest` was written into the manifest but never verified, so tail truncation with an edited `reported_chain_length` passed; now checked against the chain's findings (a full-access attacker without keys can still recompute it, as documented) | `eb1b689` | `tests/test_sealing.py` |
+| BUG-009 | `canonical_json` coerced dict keys with `str()`, so `{1: a, "1": b}` encoded like `{"1": b}` and silently dropped `a`; non-string keys are now refused like floats. Instrumenting the full suite found no sealed payload with non-string keys, and encodings of string-keyed payloads are byte-identical | `aadddff` | `tests/test_sealing.py` |
+| BUG-010 | Recall floor, variant-regression and precision/recall/F1 gates compared floats rounded to six places, so `8999996/10000000` passed a `0.90` floor; gates now decide on exact `Fraction`s from the counts, CLI thresholds parse as `Fraction`, and the rounded values remain display only | `c3d595c` | `tests/test_precision.py`, `tests/test_recall.py` |
+| BUG-013 | `Runtime.get_findings`, the MCP `get_findings` tool (single and sharded runs) and `recommend` read sealed chains without verifying them, so an altered artifact (`verify: ok False`) delivered injected text to agents as sealed evidence; the evidence-package markdown printed `Seal: VERIFIED` whenever a chain existed. All now verify first | `bbac0d2` | `tests/test_unverified_findings_boundary.py` |
+| BUG-014 | Cross-run comparison keyed findings by line number (in evidence and inside the description), so any edit above an unchanged finding reported it as both `resolved` and `new` (false "new" alarms on every such PR in `compare_refs`); identity is now line- and column-independent, with ordinals for identical constructs. Comparison schema `1.2` | `4c347ff` | `tests/test_comparison.py` |
+| BUG-015 | `compare_runs`, `compare_refs`, the MCP `compare_audits` tool and `Runtime.get_findings` failed on every sharded run (any repository with more connected modules than `max_connected`, 100 by default); the MCP reader skipped blocked shards silently and followed absolute paths from `shards.json`. One loader now reads single and sharded runs, verifies every seal, refuses a run with an incomplete shard, and locates shards from the run directory | `59c5438` | `tests/test_sharded_run_readers.py` |
+| BUG-012 | Under Landlock, hostile target code could still change an outside file's mode, times or extended attributes (`fchmod`, `posix.chmod`, `posix.utime`, `setxattr`), since Landlock does not mediate metadata. A seccomp filter in the worker now denies those families plus io_uring, foreign-architecture and x32 syscalls | `f9de3f8` | `tests/test_induction_confinement.py` |
+| BUG-017 | `archive_ref` placed `ref` before its trailing `--`, which only ends options for what follows; `archive_ref(repo, "--output=FILE")` truncated FILE to 0 bytes before git failed (reproduced). Latent: `audit_ref` passes the commit id `resolve_ref` returns, and `resolve_ref`/`merge_base`/`changed_files` reject flag-shaped refs (verified). `archive_ref` now refuses option-shaped or padded refs, and the earlier test that only checked for an error now checks the file too | `d5aced5` | `tests/test_git_refs.py` |
+| BUG-018 | Discovery followed a symlinked file out of the audited tree and analyzed it as repository source: a hostile repository's `settings.py -> /host/file` copied host lines into sealed evidence (reproduced) and hashed host bytes into the sealed snapshot. Such files are now skipped before any read as `symlink_outside_repository`, declared in the disposition's evidence boundary, and hashed as a marker; symlinks resolving inside the tree are still analyzed | `cfe0149` | `tests/test_symlink_boundary.py` |
+| BUG-019 | A hostile repository audited with induction exfiltrated the auditor's `FORGE_SEAL_HMAC_KEY` and `FORGE_ATTESTATION_KEY` (and any readable host file) into sealed evidence by raising them in an exception message (reproduced); with the keys, anyone holding the report could forge seals. The worker now scrubs its environment to an allowlist and Landlock confines reads to the audited tree, the Python installation, the FORGE package and system libraries, with `/proc` unreadable (`/proc/self/environ` keeps the original environment). Without Landlock, `/proc` and host files remain readable | `1f50bfe` | `tests/test_induction_confinement.py` |
 
 ## Surfaces checked without a finding
 
@@ -156,6 +100,12 @@ visible:
   carry no authentication tag, so BUG-004 does not affect it.
 
 ## Open questions (not yet bugs)
+
+- `forge/report.py` verifies the seal and shows `Chain integrity: FAILED`,
+  but still renders the findings of an artifact that failed verification.
+  `forge/tiered_report.py` withholds them in the same situation. Rendering
+  can be a deliberate forensic view of a broken artifact; if not, the two
+  reports should agree.
 
 - `forge/recall.py`: `stale_baseline_gaps` is reported but does not fail the
   gate. That may be intended (recall improved); if the baseline is meant to

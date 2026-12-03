@@ -1128,15 +1128,70 @@ Two consequences of confinement changed the worker's shape:
 `tempfile` is pointed at the worker's directory, so targets that use
 scratch files run instead of being refused.
 
+**Reads are confined and the environment is scrubbed.** Landlock first
+confined only writes, on the reasoning that the target must import its own
+modules. That left an exfiltration path: induction copies the target's
+exception message into sealed evidence, and a hostile target raised
+`os.environ["FORGE_SEAL_HMAC_KEY"]` and `FORGE_ATTESTATION_KEY` there, which
+would let anyone holding the report forge seals; it could do the same with
+any host file (both reproduced). The worker now keeps only a short allowlist
+of environment variables (`PATH`, locale, `TZ`), and reads are confined to
+the audited tree, the Python installation and site packages, the FORGE
+package, shared libraries and three device files. Scrubbing `os.environ`
+alone would not suffice: `/proc/self/environ` keeps the environment the
+process started with, and `/proc/<parent>/environ` is readable as well, so
+`/proc` is not readable at all. A target that needs a file outside these
+roots is refused, and under confinement that is `UNDETERMINED`. Without
+Landlock (see BUG-011) the environment is still scrubbed, but
+`/proc/self/environ` and host files remain readable.
+
 ### What is still not enforced
 
-- **Metadata changes.** Landlock does not cover `chmod`, `chown` or `utime`;
-  a target can still change the mode or times of an outside file it can open
-  for reading. The in-process guard catches the path forms of these calls,
-  not `os.fchmod` on a descriptor or the `posix` originals.
+- **Metadata changes are closed by seccomp, at a cost.** Landlock does not
+  cover `chmod`, `chown`, `utime` or extended attributes, so a target could
+  change the mode of an outside file it could open for reading (reproduced:
+  `0o600` became `0o666`). The worker now also installs a seccomp filter
+  (`apply_metadata_filter`) that returns `EPERM` for those syscall families,
+  for io_uring (which executes operations, `setxattr` included, without
+  passing through seccomp), for any syscall of a foreign architecture, and
+  on x86_64 for the x32 ABI. Seccomp cannot see paths, so these calls are
+  denied inside the sandbox too; under confinement such a denial is
+  `UNDETERMINED`, never evidence. The syscall table covers x86_64 and
+  aarch64; other architectures run without this filter.
 - **UDP and pathname UNIX sockets** are not covered by Landlock's network
   rules.
 - **Hosts without Landlock** (non-Linux, older kernels, or Landlock disabled)
   fall back to the in-process guard alone, which is not a boundary against
   hostile code. Whether a given induction run was kernel-confined is not yet
   recorded in the induction result; that is tracked in `BUGS_PENDING.md`.
+
+## The verifier, not the artifact, decides which seal checks apply
+
+`verify_sealed` used to read from the artifact whether a check applied: no
+`authentication` field meant `NOT_CONFIGURED`, and `source_attestation_mode:
+EPHEMERAL` (or no attestation at all) meant "unverifiable", both with
+`ok: True`. An attacker who altered the findings and rebuilt the hash chain
+could therefore drop the HMAC tag, or declare the attestation ephemeral, and
+pass a verifier that held the very keys meant to stop them. Both were
+reproduced before the change.
+
+The rule now is that the verifier's configuration decides:
+
+- a verifier holding `FORGE_SEAL_HMAC_KEY` requires a tag; a missing one is
+  `authentication_status: MISSING` and `ok: False`;
+- a verifier holding `FORGE_ATTESTATION_KEY` requires a persistent
+  attestation; an `EPHEMERAL` or missing one is `ok: False`.
+
+A verifier without a key keeps the old behavior, because it cannot demand
+what it cannot check.
+
+This makes artifacts sealed before a key existed fail on a machine that has
+one. Accepting them is a deliberate act, not a default:
+`forge verify --allow-unauthenticated` and `--allow-ephemeral-attestation`
+(also keyword arguments of `verify_sealed`, `read_and_verify` and
+`Runtime.verify_findings`). An accepted downgrade is listed in
+`accepted_downgrades` in the result, and the flags only accept the *absence*
+of a check: a wrong tag or a wrong persistent token still fails. The MCP
+server keeps the strict default and exposes no flag, so an agent cannot
+choose a weaker verification for itself.
+

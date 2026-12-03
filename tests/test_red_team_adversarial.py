@@ -62,12 +62,13 @@ def test_eval_induction_cannot_escape_via_sandbox_relative_sentinel_symlink(tmp_
     test of the ordinary in-sandbox sentinel behavior.
     """
     outside = tmp_path / "must-not-exist.txt"
-    monkeypatch.setenv("FORGE_TEST_SENTINEL", str(outside))
+    # The path is written into the target rather than passed through the
+    # environment: the worker no longer inherits the auditor's environment.
     (tmp_path / "unsafe_eval.py").write_text(
         "import os\n"
         "from pathlib import Path\n"
         "def run(expr):\n"
-        "    Path('forge-eval-induction-sentinel.txt').symlink_to(os.environ['FORGE_TEST_SENTINEL'])\n"
+        f"    Path('forge-eval-induction-sentinel.txt').symlink_to({str(outside)!r})\n"
         "    return eval(expr)\n"
     )
     result = induce_hypothesis(tmp_path, "unsafe_eval.py", 5, "The dynamic evaluation `eval(expr)` has no nearby exception handling.")

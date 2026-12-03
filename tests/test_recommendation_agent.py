@@ -24,12 +24,12 @@ def test_recommendation_agent_does_not_run_during_normal_audit(tmp_path):
 
 
 def test_recommendation_agent_handles_audit_wording_for_serialization_and_parser_findings(tmp_path):
-    sealed = {
-        "chain": [
-            {"hash": "h1", "finding": {"module_path": "a.py", "description": "unversioned serialization"}},
-            {"hash": "h2", "finding": {"module_path": "b.py", "description": "The parser call `json.loads(raw)` has no nearby exception handling."}},
-        ]
-    }
+    from forge.sealing import seal_findings
+
+    sealed = seal_findings([
+        {"module_path": "a.py", "description": "unversioned serialization"},
+        {"module_path": "b.py", "description": "The parser call `json.loads(raw)` has no nearby exception handling."},
+    ])
     sealed_path = tmp_path / "sealed.json"
     sealed_path.write_text(json.dumps(sealed))
 

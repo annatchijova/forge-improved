@@ -7,6 +7,7 @@ from forge.detector.stack import triage
 from forge.agents._scan import prepare_python_scan
 from forge.models import AgentScanResult, ModuleClass
 from forge.agent_protocol import mandatory_protocol
+from forge.ast_receivers import mark_method_receivers, receiver_of
 
 @dataclass(frozen=True)
 class SecurityFinding:
@@ -15,7 +16,29 @@ class SecurityFinding:
     exploitability: str = "NOT_ASSESSED"
     column: int | None = None
 
-_CRED = re.compile(r"(password|passwd|secret|token|api[_-]?key|credential)", re.I)
+_CREDENTIAL_HEADS = {"password", "passwd", "secret", "token", "credential", "credentials", "apikey"}
+_CREDENTIAL_KEY_QUALIFIERS = {"api", "secret"}
+_IDENTIFIER_SEGMENTS = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
+
+
+def _is_credential_name(name: str) -> bool:
+    """Whether an identifier names a credential, judged by its head noun.
+
+    A substring match flagged any name containing a credential word, so
+    `token_type = 'phrase'` in a header parser (49 findings in
+    email/_header_value_parser.py) read as a hardcoded secret. In English
+    compound identifiers the last segment names the thing (`api_token`,
+    `DB_PASSWORD`, `secret_key`); an earlier one only modifies it
+    (`token_type`, `password_prompt`, `secret_santa`). The credential word
+    must therefore be the last segment, or `key` qualified by `api` or
+    `secret`.
+    """
+    segments = [segment.lower() for segment in _IDENTIFIER_SEGMENTS.findall(name)]
+    if not segments:
+        return False
+    if segments[-1] in _CREDENTIAL_HEADS:
+        return True
+    return len(segments) >= 2 and segments[-1] == "key" and segments[-2] in _CREDENTIAL_KEY_QUALIFIERS
 _PLACEHOLDER = re.compile(r"^(changeme|change_me|example|placeholder|your[_ -].*|<.*>)$", re.I)
 _SUBPROCESS_CALLS = {"run", "Popen", "call", "check_call", "check_output"}
 _SQL_EXEC_METHODS = {"execute", "executemany", "executescript"}
@@ -46,13 +69,13 @@ def _assigned(tree):
         value = getattr(n, "value", None)
         for target in targets:
             name = _credential_target_name(target)
-            if name and _CRED.search(name) and _is_non_placeholder_credential_literal(value):
+            if name and _is_credential_name(name) and _is_non_placeholder_credential_literal(value):
                 yield SecurityFinding("hardcoded-credential", "", n.lineno, f"non-empty credential-like string assigned to {name}")
         if isinstance(n, ast.Dict):
             for key, value in zip(n.keys, n.values):
                 if (
                     isinstance(key, ast.Constant) and isinstance(key.value, str)
-                    and _CRED.search(key.value) and _is_non_placeholder_credential_literal(value)
+                    and _is_credential_name(key.value) and _is_non_placeholder_credential_literal(value)
                 ):
                     yield SecurityFinding("hardcoded-credential", "", n.lineno, f"non-empty credential-like string stored under {key.value!r}")
 
@@ -74,7 +97,7 @@ def _getenv_default_credential(tree):
             continue
         name_arg = node.args[0]
         env_name = name_arg.value if isinstance(name_arg, ast.Constant) and isinstance(name_arg.value, str) else ""
-        if _CRED.search(env_name):
+        if _is_credential_name(env_name):
             yield SecurityFinding("hardcoded-credential", "", node.lineno, f"os.getenv default value for {env_name!r} is a non-empty hardcoded credential")
 
 _WEBHOOK_PATH = re.compile(r"webhook", re.I)
@@ -156,6 +179,61 @@ def _function_shadows_name(function: ast.FunctionDef | ast.AsyncFunctionDef | No
     return False
 
 
+# PyYAML loaders that never construct arbitrary Python objects.
+_SAFE_YAML_LOADERS = {"SafeLoader", "CSafeLoader", "BaseLoader", "CBaseLoader"}
+
+
+def _loader_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    if isinstance(node, ast.Name):
+        return node.id
+    return None
+
+
+def _safe_local_yaml_loaders(tree: ast.Module) -> set[str]:
+    """Module classes derived from a safe loader that register no unsafe constructor.
+
+    `class DuplicateKeyLoader(yaml.SafeLoader)` used to make every
+    `yaml.load(..., Loader=DuplicateKeyLoader)` a CODE FACT "lacks SafeLoader".
+    A subclass stays safe only while the module registers on it no
+    multi-constructor and no constructor for a `python` tag: those are how a
+    safe loader is turned back into an object-constructing one.
+    """
+    classes = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+    unsafe: set[str] = set()
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        owner = _loader_name(node.func.value)
+        if owner not in classes:
+            continue
+        if node.func.attr == "add_multi_constructor":
+            unsafe.add(owner)
+        elif node.func.attr == "add_constructor":
+            tag = node.args[0] if node.args else None
+            if not (isinstance(tag, ast.Constant) and isinstance(tag.value, str) and "python" not in tag.value) and not (
+                isinstance(tag, ast.Attribute) and tag.attr.endswith("_TAG")
+            ):
+                unsafe.add(owner)
+    safe: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for name, node in classes.items():
+            if name in safe or name in unsafe:
+                continue
+            if any(_loader_name(base) in _SAFE_YAML_LOADERS | safe for base in node.bases):
+                safe.add(name)
+                changed = True
+    return safe
+
+
+def _is_safe_yaml_loader(node: ast.AST, safe_local_loaders: set[str]) -> bool:
+    name = _loader_name(node)
+    return name in _SAFE_YAML_LOADERS or name in safe_local_loaders
+
+
 def _deserialization(tree: ast.Module):
     aliases = _module_import_aliases(tree)
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
@@ -178,6 +256,7 @@ def _deserialization(tree: ast.Module):
             return aliases.get(node.id)
         return None
 
+    safe_local_loaders = _safe_local_yaml_loaders(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
@@ -185,11 +264,10 @@ def _deserialization(tree: ast.Module):
         if target in {"pickle.loads", "pickle.load", "marshal.loads"}:
             yield SecurityFinding("unsafe-deserialization", "", node.lineno, f"{target} accepts serialized data without a safe structural boundary")
         elif target in {"yaml.load", "yaml.unsafe_load", "yaml.full_load"}:
-            safe = any(
-                keyword.arg == "Loader" and isinstance(keyword.value, ast.Attribute)
-                and keyword.value.attr == "SafeLoader"
-                for keyword in node.keywords
-            )
+            loader = next((keyword.value for keyword in node.keywords if keyword.arg == "Loader"), None)
+            if loader is None and target == "yaml.load" and len(node.args) >= 2:
+                loader = node.args[1]
+            safe = target == "yaml.load" and loader is not None and _is_safe_yaml_loader(loader, safe_local_loaders)
             if not safe:
                 yield SecurityFinding("unsafe-deserialization", "", node.lineno, f"{target} lacks Loader=yaml.SafeLoader")
 
@@ -276,7 +354,10 @@ def _path_controllability(
 
 
 def _function_parameter_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    return {argument.arg for argument in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)}
+    """Parameters that can carry external input: every one but a method's receiver."""
+    names = {argument.arg for argument in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)}
+    receiver = receiver_of(function)
+    return names - {receiver} if receiver else names
 
 
 def _unsafe_param_origins(
@@ -314,14 +395,12 @@ def _unsafe_param_origins(
                 break
             assignment_index += 1
             targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
-            if is_sanitizer(assignment.value):
-                origins: set[str] = set()
-            else:
-                origins = set().union(*(
-                    unsafe.get(name.id, set())
-                    for name in ast.walk(assignment.value)
-                    if isinstance(name, ast.Name)
-                ))
+            # The same barriers as at a sink: a sanitizer or a mapping key
+            # anywhere inside the value protects its subtree. Assignments used
+            # to honour a sanitizer only as the whole value, so
+            # `open(CONFIG[user])` was clean while `p = CONFIG[user]; open(p)`
+            # was a finding.
+            origins = _origins_reaching(assignment.value, unsafe, is_sanitizer)
             for target in targets:
                 for name in _assignment_target_names(target):
                     if origins:
@@ -376,8 +455,22 @@ def _unsafe_origins_in_path_expression(argument: ast.AST, unsafe: dict[str, set[
     return _origins_reaching(argument, unsafe, _is_path_sanitizer)
 
 
-def _no_sanitizer(_value: ast.AST) -> bool:
-    return False
+_NUMERIC_CONVERSIONS = {"len", "int", "float", "bool"}
+
+
+def _is_sql_sanitizer(value: ast.AST) -> bool:
+    """Expressions whose value cannot carry text from their input.
+
+    `ph = ",".join("?" * len(chunk))` builds `?,?,?` from untrusted ids: the
+    input decides only how many placeholders there are, never what they
+    say, and the values are bound separately (SKILLS
+    sql_aggregation.py:65, reported as a CODE FACT injection). A number
+    (`len`, `int`, `float`, `bool`) and a comprehension whose element is a
+    constant (`"?" for _ in ids`) are such expressions.
+    """
+    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id in _NUMERIC_CONVERSIONS:
+        return True
+    return isinstance(value, (ast.ListComp, ast.SetComp, ast.GeneratorExp)) and isinstance(value.elt, ast.Constant)
 
 
 def _sql_injection(tree: ast.AST):
@@ -396,14 +489,14 @@ def _sql_injection(tree: ast.AST):
             node for node in ast.walk(function)
             if enclosing_function(node) is function and isinstance(node, ast.Call)
         )
-        flows = _unsafe_param_origins(function, calls, enclosing_function, _no_sanitizer)
+        flows = _unsafe_param_origins(function, calls, enclosing_function, _is_sql_sanitizer)
         for node in calls:
             if not (
                 isinstance(node.func, ast.Attribute) and node.func.attr in _SQL_EXEC_METHODS and node.args
             ):
                 continue
             query = node.args[0]
-            origins = _origins_reaching(query, flows[node], _no_sanitizer)
+            origins = _origins_reaching(query, flows[node], _is_sql_sanitizer)
             if origins and not isinstance(query, ast.Constant):
                 control = _path_controllability(tree, function, sorted(origins)[0])
                 yield SecurityFinding("sql-injection", "", node.lineno, "unsafe SQL interpolation reaches execute() without parameter binding", control, "PLAUSIBLE")
@@ -464,6 +557,16 @@ def _command_injection(tree: ast.AST):
             yield SecurityFinding("command-injection", "", node.lineno, f"unsafe command interpolation reaches {sink}", control, "PLAUSIBLE")
 
 
+# os.path functions never read or write file content. Only those that
+# compose a new path from their input can carry a traversal to a later
+# open(): join (an absolute component discards the base), abspath, relpath
+# and the expanders. Predicates (exists, isfile, getsize, ...) and
+# decompositions (split, splitext, dirname, ...) used to count as sinks too:
+# 41 of 126 findings on benign stdlib code. A predicate on untrusted input
+# is at most an existence oracle, not a path traversal.
+_OS_PATH_COMPOSERS = {"join", "abspath", "relpath", "expanduser", "expandvars"}
+
+
 def _paths(tree):
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
 
@@ -496,7 +599,7 @@ def _paths(tree):
                 and isinstance(node.func.value.value, ast.Name)
                 and node.func.value.value.id == "os"
                 and node.func.value.attr == "path"
-                and node.func.attr not in {"normpath", "realpath", "basename", "resolve"}
+                and node.func.attr in _OS_PATH_COMPOSERS
             )
             if is_os_path_operation:
                 yield SecurityFinding("path-traversal", "", node.lineno, "parameter reaches os.path operation without proven normalization", controllability, "PLAUSIBLE", node.col_offset + 1)
@@ -508,6 +611,7 @@ def audit(root: str | os.PathLike[str], eligible: set[str] | None = None) -> tup
     scope = set(eligible) if eligible is not None else {m.path for m in triage(base).modules if m.module_class in {ModuleClass.CONNECTED_ALIVE, ModuleClass.FOSSIL_HIGH_RISK, ModuleClass.DEAD_WEIGHT}}
     scan=prepare_python_scan(base, scope); out=[]; examinations=dict(scan.examinations)
     for rel, tree in scan.modules:
+        mark_method_receivers(tree)
         for f in (*_assigned(tree), *_getenv_default_credential(tree), *_unverified_webhooks(tree), *_deserialization(tree), *_paths(tree), *_sql_injection(tree), *_command_injection(tree)):
             out.append(SecurityFinding(f.family, rel, f.line, f.description, f.controllability, f.exploitability, f.column))
         examinations[rel]="examined_with_findings" if any(x.path == rel for x in out) else "examined_clean"

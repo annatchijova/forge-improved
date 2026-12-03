@@ -134,6 +134,7 @@ def _language_coverage_html(language_coverage: Any) -> str:
 
 _SKIPPED_REASON_NOTE = {
     "excluded_by_policy": "dependency trees, build output, caches and VCS metadata are never an audit scope",
+    "symlink_outside_repository": "a symlink resolving outside the audited tree; its target is not read",
     "oversized_file": "larger than the audit file-size limit",
     "binary_file": "binary content, not source text",
     "unreadable_file": "could not be read",

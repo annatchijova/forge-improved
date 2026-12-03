@@ -18,8 +18,10 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "verify":
         verify_parser = argparse.ArgumentParser(description="Verify a sealed FORGE finding manifest locally")
         verify_parser.add_argument("sealed", type=Path)
+        verify_parser.add_argument("--allow-unauthenticated", action="store_true", help="accept an artifact without an authentication tag even though FORGE_SEAL_HMAC_KEY is set (listed in accepted_downgrades)")
+        verify_parser.add_argument("--allow-ephemeral-attestation", action="store_true", help="accept an EPHEMERAL or missing source attestation even though FORGE_ATTESTATION_KEY is set (listed in accepted_downgrades)")
         verify_args = verify_parser.parse_args(sys.argv[2:])
-        result = Runtime().verify_findings(verify_args.sealed)
+        result = Runtime().verify_findings(verify_args.sealed, allow_unauthenticated=verify_args.allow_unauthenticated, allow_ephemeral_attestation=verify_args.allow_ephemeral_attestation)
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0 if result.get("ok") else 1
     if len(sys.argv) > 1 and sys.argv[1] == "audit":
@@ -180,9 +182,11 @@ def main() -> int:
     parser.add_argument("repo", type=Path, nargs="?", help="repository root (required except with --verify-seal)")
     parser.add_argument("-o", "--output", type=Path, default=Path("triage-manifest.json"))
     parser.add_argument("--verify-seal", type=Path, help="verify a sealed verification manifest")
+    parser.add_argument("--allow-unauthenticated", action="store_true", help="accept an artifact without an authentication tag even though FORGE_SEAL_HMAC_KEY is set (listed in accepted_downgrades)")
+    parser.add_argument("--allow-ephemeral-attestation", action="store_true", help="accept an EPHEMERAL or missing source attestation even though FORGE_ATTESTATION_KEY is set (listed in accepted_downgrades)")
     args = parser.parse_args()
     if args.verify_seal:
-        result = Runtime().verify_findings(args.verify_seal)
+        result = Runtime().verify_findings(args.verify_seal, allow_unauthenticated=args.allow_unauthenticated, allow_ephemeral_attestation=args.allow_ephemeral_attestation)
         print(json.dumps(result, sort_keys=True))
         return 0 if result["ok"] else 1
     if args.repo is None:
