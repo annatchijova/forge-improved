@@ -30,6 +30,40 @@ repository, a tampered artifact, or an honest operator can actually trigger.
   Because it varies by host, decide whether it enters the sealed payload
   (honest, but host-dependent) or sits beside it.
 
+### BUG-016 — Parser hypotheses anchored on `def parse(` lines, and induction verdicts depended on it (`DECISION`)
+
+- **Where:** `forge/hypotheses.py` (`_candidates`), interacting with
+  `forge/induction.py` (`at_hypothesized_call`).
+- **Reproduction:** the pattern `\bparse\s*\(` is matched against the whole
+  line, so `def parse(raw):` is itself a "parser call". On benign stdlib code
+  12 of 19 parser findings point at a definition line. In
+  `tests/corpus/bug/parser-unhandled` the finding sits on line 3
+  (`def parse(raw):`); the real call, `json.loads(raw)`, is on line 4 and was
+  merged into it.
+- **Why it is more than a false positive:** induction then runs the function,
+  sees `JSONDecodeError` raised on line 4, finds it "not at the hypothesized
+  call" (line 3) and returns `ERROR_PATH_REACHABLE`, which keeps the finding.
+  Anchored on the right line, FORGE's own rule (`JSONDecodeError` is a named
+  boundary error) returns `FALSIFIED`. Measured over `tests/corpus`, the fix
+  changes the 28 induction records to 22: five parser
+  `ERROR_PATH_REACHABLE` and one `FALSIFIED` disappear, all in modules whose
+  function is named `parse`. Any real audit of code with a function named
+  `parse` (or a call on a `def` line) may carry the same inflated
+  `ERROR_PATH_REACHABLE` verdicts.
+- **The ground-truth conflict:** the canonical case `recall-parser-boundary`
+  ("unhandled json.loads is statically detected and inducted") and the
+  precision case `bug-parser-unhandled` expect a surviving finding on line 3.
+  With the fix and the line corrected to 4, the canonical recall gate fails
+  (`parser-boundary` 0.5), because induction falsifies it. The corpus and the
+  induction semantics disagree; the defect hid the disagreement.
+- **Decision needed:** is an unhandled `json.loads` that lets
+  `JSONDecodeError` escape a finding? If yes, the induction rule for named
+  errors must change (an uncaught named error escaping its function is still
+  a boundary gap). If no, the canonical case is wrong and becomes falsified by
+  induction (static detection stays). Either way the detector fix applies.
+- **Prepared fix:** kept out of the branch until the decision, as a patch
+  (definition headers dropped before matching; corpus line 3 -> 4).
+
 ## Fixed in this session
 
 | ID | Defect | Commit | Regression test |
