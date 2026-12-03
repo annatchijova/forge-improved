@@ -42,6 +42,7 @@ except ImportError:
 
 from forge.runtime import Runtime
 from forge.models import ModelRouting
+from forge.io import ForgeArtifactError
 from forge.sealing import verify_sealed
 from forge.agents.patch_reviewer import review as review_patch_impl
 from forge.comparison import compare_runs
@@ -186,38 +187,15 @@ def get_findings(run_output_dir: str, agent: str | None = None) -> list | dict:
     "integrity_inspector"). Each finding carries category, epistemic_level,
     module_path, description, evidence, and reasoning.
     """
-    run = Path(run_output_dir)
-    path = run / "verification-manifest.sealed.json"
     allowed = {"bug_investigator", "security_auditor", "integrity_inspector"}
     if agent is not None and agent not in allowed: return _error("invalid_agent", f"unsupported agent filter: {agent}")
+    # One reader for single and sharded runs: every seal is verified, and a
+    # sharded run with a blocked shard is refused rather than read in part.
     try:
-        if path.is_file():
-            data = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or not isinstance(data.get("chain"), list): return _error("malformed_artifact", "sealed manifest has no chain list")
-            verification = verify_sealed(data)
-            if not verification["ok"]: return _error("unverified_artifact", "sealed manifest failed verification", issues=verification["issues"])
-            return runtime.get_findings(run, agent)
-
-        # A sharded run deliberately has no parent sealed manifest.  Read each
-        # independently sealed shard in deterministic plan order instead.
-        plan = json.loads((run / "shards.json").read_text(encoding="utf-8"))
-        findings: list[dict[str, Any]] = []
-        for shard in sorted(plan.get("shards", []), key=lambda item: int(item.get("index", 0))):
-            if shard.get("status") != "COMPLETE":
-                continue
-            sealed = Path(shard.get("artifacts", {}).get("sealed", ""))
-            data = json.loads(sealed.read_text(encoding="utf-8"))
-            if not isinstance(data, dict) or not isinstance(data.get("chain"), list):
-                return _error("malformed_artifact", f"sealed shard manifest has no chain list: {sealed}")
-            verification = verify_sealed(data)
-            if not verification["ok"]:
-                return _error("unverified_artifact", f"sealed shard manifest failed verification: {sealed}", issues=verification["issues"])
-            for entry in data["chain"]:
-                finding = entry.get("finding", {})
-                if agent is None or finding.get("agent", "bug_investigator") == agent:
-                    findings.append(finding)
-        return findings
-    except FileNotFoundError: return _error("missing_artifact", f"sealed manifest not found: {path}")
+        return runtime.get_findings(Path(run_output_dir), agent)
+    except FileNotFoundError as exc: return _error("missing_artifact", str(exc))
+    except ForgeArtifactError as exc: return _error("malformed_artifact", f"could not read sealed manifest: {exc}")
+    except ValueError as exc: return _error("unverified_artifact", str(exc))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc: return _error("malformed_artifact", f"could not read sealed manifest: {exc}")
 
 @mcp.tool()

@@ -943,13 +943,12 @@ class Runtime:
         return read_and_verify(sealed_path, allow_unauthenticated=allow_unauthenticated, allow_ephemeral_attestation=allow_ephemeral_attestation)
 
     def get_findings(self, run_output_dir: str | Path, agent: str | None = None) -> list[dict[str, Any]]:
-        data = load_json(Path(run_output_dir) / "verification-manifest.sealed.json", f"sealed manifest in {run_output_dir}")
-        # Findings leave a sealed artifact only after it verifies: callers
-        # (agents over MCP included) treat them as sealed evidence.
-        verification = verify_sealed(data)
-        if not verification["ok"]:
-            raise ValueError(f"refusing findings from an unverified sealed artifact: {verification['issues']}")
-        findings = [entry.get("finding", {}) for entry in data.get("chain", [])]
+        # Findings leave a seal only after it verifies (callers, agents over
+        # MCP included, treat them as sealed evidence), and a sharded run is
+        # read whole or not at all.
+        from forge.run_artifacts import load_verified_findings
+
+        findings = load_verified_findings(run_output_dir)
         return [item for item in findings if agent is None or item.get("agent", "bug_investigator") == agent]
 
     def get_audit_trace(self, run_output_dir: str | Path) -> dict[str, Any]:
