@@ -1,6 +1,7 @@
 """Executable contract derived from skills-gpt/validate-at-the-boundary.md."""
 from __future__ import annotations
 import ast
+from forge.ast_receivers import mark_method_receivers, receiver_of
 from forge.models import Applicability, EvaluationContext, Evidence, Finding, ModuleClass, SkillContract
 
 class ValidateAtBoundarySkill:
@@ -19,9 +20,11 @@ class ValidateAtBoundarySkill:
     def evaluate(self, context: EvaluationContext) -> tuple[Finding, ...]:
         try: tree=ast.parse(context.source)
         except SyntaxError: return ()
+        mark_method_receivers(tree)
         findings=[]
         for fn in (n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))):
-            params={arg.arg for arg in fn.args.args}
+            # A method's receiver is not external input (`Parser.parse(self, fp)`).
+            params={arg.arg for arg in fn.args.args} - {receiver_of(fn)}
             guarded={name for n in ast.walk(fn) if isinstance(n, ast.If) and any(isinstance(x, ast.Raise) for x in ast.walk(n)) for name in params if any(isinstance(x, ast.Name) and x.id == name for x in ast.walk(n.test))}
             for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
                 sensitive=(isinstance(call.func, ast.Name) and call.func.id == "open") or (isinstance(call.func, ast.Attribute) and call.func.attr in {"load", "loads", "parse"})

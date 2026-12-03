@@ -7,6 +7,7 @@ from forge.detector.stack import triage
 from forge.agents._scan import prepare_python_scan
 from forge.models import AgentScanResult, ModuleClass
 from forge.agent_protocol import mandatory_protocol
+from forge.ast_receivers import mark_method_receivers, receiver_of
 
 @dataclass(frozen=True)
 class SecurityFinding:
@@ -298,7 +299,10 @@ def _path_controllability(
 
 
 def _function_parameter_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    return {argument.arg for argument in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)}
+    """Parameters that can carry external input: every one but a method's receiver."""
+    names = {argument.arg for argument in (*function.args.posonlyargs, *function.args.args, *function.args.kwonlyargs)}
+    receiver = receiver_of(function)
+    return names - {receiver} if receiver else names
 
 
 def _unsafe_param_origins(
@@ -540,6 +544,7 @@ def audit(root: str | os.PathLike[str], eligible: set[str] | None = None) -> tup
     scope = set(eligible) if eligible is not None else {m.path for m in triage(base).modules if m.module_class in {ModuleClass.CONNECTED_ALIVE, ModuleClass.FOSSIL_HIGH_RISK, ModuleClass.DEAD_WEIGHT}}
     scan=prepare_python_scan(base, scope); out=[]; examinations=dict(scan.examinations)
     for rel, tree in scan.modules:
+        mark_method_receivers(tree)
         for f in (*_assigned(tree), *_getenv_default_credential(tree), *_unverified_webhooks(tree), *_deserialization(tree), *_paths(tree), *_sql_injection(tree), *_command_injection(tree)):
             out.append(SecurityFinding(f.family, rel, f.line, f.description, f.controllability, f.exploitability, f.column))
         examinations[rel]="examined_with_findings" if any(x.path == rel for x in out) else "examined_clean"

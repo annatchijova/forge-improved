@@ -212,3 +212,40 @@ def test_os_path_predicates_and_decompositions_are_not_traversal_sinks(tmp_path)
     result = security_audit(tmp_path, {"files.py", "main.py"})
     lines = sorted(f.line for f in result.findings if f.family == "path-traversal")
     assert lines == [6, 8], lines
+
+
+def test_a_method_receiver_is_not_external_input(tmp_path):
+    # FP-011: the receiver counted as an untrusted parameter, so
+    # open(cls.DEFAULT) was path traversal and Parser.parse(self, fp) a
+    # boundary gap. Real parameters of methods, staticmethods and module
+    # functions are still origins.
+    (tmp_path / "store.py").write_text(
+        "class Store:\n"
+        "    def reload(self):\n"
+        "        return open(self).read()\n"
+        "    @classmethod\n"
+        "    def build(cls, name):\n"
+        "        return open(cls.DEFAULT).read()\n"
+        "    def read_named(self, name):\n"
+        "        return open(name).read()\n"
+        "    @staticmethod\n"
+        "    def read_static(name):\n"
+        "        return open(name).read()\n"
+        "def read_module(name):\n"
+        "    return open(name).read()\n"
+    )
+    (tmp_path / "main.py").write_text("import store\n")
+    result = security_audit(tmp_path, {"store.py", "main.py"})
+    assert sorted(f.line for f in result.findings if f.family == "path-traversal") == [8, 11, 13]
+
+
+def test_boundary_skill_ignores_the_receiver():
+    import ast as _ast
+
+    from forge.ast_receivers import mark_method_receivers, receiver_of
+
+    tree = _ast.parse("class P:\n    def parse(self, fp):\n        return Parser.parse(self, fp)\n    @staticmethod\n    def s(x):\n        return x\n")
+    mark_method_receivers(tree)
+    functions = {node.name: node for node in _ast.walk(tree) if isinstance(node, _ast.FunctionDef)}
+    assert receiver_of(functions["parse"]) == "self"
+    assert receiver_of(functions["s"]) is None
